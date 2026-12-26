@@ -1,0 +1,4 @@
+# Voliteľné knižnice pre čítanie dokladov (pip install -r requirements-ai.txt). Program beží aj bez nich.
+# pillow-heif: fotky HEIC z iPhonu.  pypdfium2: skeny v PDF pre lokálny model (stroj "openai"), ktorý PDF nečíta priamo.
+pillow-heif>=0.16
+pypdfium2>=4.0

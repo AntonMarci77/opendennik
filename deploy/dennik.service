@@ -1,0 +1,23 @@
+[Unit]
+Description=Dennik - uctovny system
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dennik
+Group=dennik
+WorkingDirectory=/opt/dennik/app
+EnvironmentFile=/etc/dennik/dennik.env
+ExecStart=/opt/dennik/venv/bin/python run.py --no-browser
+Restart=on-failure
+RestartSec=3
+# program smie zapisovat len do priecinka s udajmi
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/dennik
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

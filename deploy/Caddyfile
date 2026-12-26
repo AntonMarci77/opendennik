@@ -1,0 +1,9 @@
+# /etc/caddy/Caddyfile - v prvom riadku bloku zmen adresu. Certifikat si Caddy vybavi a obnovuje sam (Let's Encrypt),
+# staci, aby adresa v DNS ukazovala na tento server a porty 80 a 443 boli otvorene.
+ucto.example.com {
+	encode zstd gzip
+	request_body {
+		max_size 100MB
+	}
+	reverse_proxy 127.0.0.1:8765
+}

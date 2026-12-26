@@ -1,0 +1,66 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "receipt",
+   "supplier": {
+    "name": "Železiarstvo Vzor",
+    "ico": "99000093",
+    "ic_dph": "SK2099000093",
+    "country": "SK"
+   },
+   "customer": {},
+   "number": null,
+   "vs": null,
+   "date_issue": "2026-12-12",
+   "currency": "EUR",
+   "total": 96.9,
+   "lines": [
+    {
+     "name": "Spojovací materiál a vŕtačka",
+     "base": 78.78,
+     "rate": 23,
+     "vat": 18.12
+    }
+   ],
+   "payment": "card",
+   "paid": true,
+   "summary": "Spojovací materiál a vŕtačka",
+   "unreadable": [],
+   "confidence": 0.9
+  },
+  {
+   "pages": [
+    1
+   ],
+   "type": "receipt",
+   "supplier": {
+    "name": "Kvetinárstvo Vzor",
+    "ico": "99000094",
+    "ic_dph": "SK2099000094",
+    "country": "SK"
+   },
+   "customer": {},
+   "number": null,
+   "vs": null,
+   "date_issue": "2026-12-12",
+   "currency": "EUR",
+   "total": 24.6,
+   "lines": [
+    {
+     "name": "Kytica do kancelárie",
+     "base": 20.0,
+     "rate": 23,
+     "vat": 4.6
+    }
+   ],
+   "payment": "cash",
+   "paid": true,
+   "summary": "Kytica do kancelárie",
+   "unreadable": [],
+   "confidence": 0.9
+  }
+ ]
+}

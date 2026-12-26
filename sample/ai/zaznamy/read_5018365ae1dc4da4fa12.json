@@ -1,0 +1,24 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "contract",
+   "supplier": {},
+   "customer": {},
+   "number": "14/2026",
+   "date_issue": "2026-12-01",
+   "currency": "EUR",
+   "total": 6800.0,
+   "lines": [],
+   "parties": [
+    "Ján Príklad",
+    "Stavby Vzor, s. r. o."
+   ],
+   "summary": "Zmluva o dielo na rekonštrukciu kúpeľne",
+   "unreadable": [],
+   "confidence": 0.95
+  }
+ ]
+}

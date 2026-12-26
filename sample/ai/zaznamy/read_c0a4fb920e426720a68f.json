@@ -1,0 +1,46 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "receipt",
+   "supplier": {
+    "name": "Čerpacia stanica Vzor, s. r. o.",
+    "ico": "99000041",
+    "dic": null,
+    "ic_dph": "SK2099000041",
+    "street": null,
+    "zip": null,
+    "city": null,
+    "country": "SK",
+    "iban": null
+   },
+   "customer": {},
+   "number": "0012/0458",
+   "vs": null,
+   "date_issue": "2026-12-09",
+   "date_tax": "2026-12-09",
+   "date_due": null,
+   "currency": "EUR",
+   "total": 49.2,
+   "total_net": 40.0,
+   "vat_total": 9.2,
+   "lines": [
+    {
+     "name": "Natural 95, 31,2 l",
+     "base": 40.0,
+     "rate": 23,
+     "vat": 9.2
+    }
+   ],
+   "payment": "card",
+   "paid": true,
+   "statement": null,
+   "parties": [],
+   "summary": "Blok z čerpacej stanice, benzín Natural 95",
+   "unreadable": [],
+   "confidence": 0.9
+  }
+ ]
+}

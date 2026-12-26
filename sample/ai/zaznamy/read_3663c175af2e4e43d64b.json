@@ -1,0 +1,59 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "bank_statement",
+   "supplier": {},
+   "customer": {},
+   "summary": "Výpis z účtu 12/2026",
+   "unreadable": [],
+   "confidence": 0.95,
+   "lines": [],
+   "statement": {
+    "iban": "SK2111000000002900009999",
+    "number": "12/2026",
+    "date_from": "2026-12-05",
+    "date_to": "2026-12-11",
+    "opening": 18250.35,
+    "closing": 23016.75,
+    "currency": "EUR",
+    "rows": [
+     {
+      "date": "2026-12-07",
+      "amount": 4920.0,
+      "name": "Vzorový odberateľ, a. s.",
+      "iban": "SK9702000000001000000010",
+      "vs": "2026015",
+      "text": "Úhrada faktúry 2026015"
+     },
+     {
+      "date": "2026-12-08",
+      "amount": -98.4,
+      "name": "Vzorový operátor, a. s.",
+      "iban": "SK5111000000002600000002",
+      "vs": "88122026",
+      "text": "Faktúra 12/2026"
+     },
+     {
+      "date": "2026-12-09",
+      "amount": -49.2,
+      "name": "Čerpacia stanica Vzor",
+      "iban": null,
+      "vs": null,
+      "text": "Platba kartou 09.12.2026"
+     },
+     {
+      "date": "2026-12-11",
+      "amount": -6.0,
+      "name": "Vzorová banka, a. s.",
+      "iban": null,
+      "vs": null,
+      "text": "Poplatok za vedenie účtu"
+     }
+    ]
+   }
+  }
+ ]
+}

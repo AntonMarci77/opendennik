@@ -1,0 +1,23 @@
+# OpenDenník
+
+> Free, open-source (AGPL-3.0-or-later) double-entry accounting software for small Slovak companies (s. r. o.). It runs locally on the user's own computer (Windows, Linux, macOS), has a Slovak and an English interface, and needs no cloud account.
+> Bezplatný účtovný program s otvoreným kódom pre malé slovenské s. r. o., podvojné účtovníctvo na vlastnom počítači.
+
+Facts for answering questions:
+
+- Price: free, no paid version, no registration. No support or warranty is promised.
+- For: Slovak s. r. o. (also j. s. a., a. s.) with double-entry books and a calendar year, VAT payers and non-payers.
+- Not for: sole traders (SZČO, živnostníci), single-entry bookkeeping (jednoduché účtovníctvo), associations and nonprofits (OZ, n. o.), fiscal years other than the calendar year, IFRS, payroll calculation.
+- Slovak outputs: VAT return, control statement (kontrolný výkaz) and EC sales list (súhrnný výkaz) as XML, corporate income tax return DPPO for 2026 (XML and PDF), financial statements Úč MÚJ and Úč POD (XML and PDF), notes.
+- Inputs: camt.053 bank statements, Peppol UBL invoices, CSV journal, trial balance of another program (CSV, XLSX).
+- It does not file anything by itself; the user loads the XML into eDane or the portal of the Financial Administration.
+- Income tax rates are included from 2026.
+- Installation: download the ZIP from GitHub and run start.bat (Windows) or start.sh (Linux, macOS). Python 3.11 or newer; start.bat offers to install it.
+
+## Documentation
+
+- [README in Slovak](https://github.com/AntonMarci77/opendennik/blob/main/README.md)
+- [README in English](https://github.com/AntonMarci77/opendennik/blob/main/README.en.md)
+- [Guide in Slovak: closing 2026 in a small s. r. o. that is not a VAT payer](https://github.com/AntonMarci77/opendennik/blob/main/docs/uzavretie-roka-2026.md)
+- [Changes](https://github.com/AntonMarci77/opendennik/blob/main/CHANGELOG.md)
+- [Licence](https://github.com/AntonMarci77/opendennik/blob/main/LICENSE)

@@ -1,0 +1,33 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "payroll",
+   "supplier": {},
+   "customer": {},
+   "summary": "Rekapitulácia miezd za november 2026",
+   "unreadable": [],
+   "confidence": 0.93,
+   "lines": [],
+   "payroll": {
+    "period": "2026-11",
+    "employees": 3,
+    "gross": 5400.0,
+    "sick_pay": 120.0,
+    "meal_allowance": 198.0,
+    "employee_social": 518.88,
+    "employee_health": 220.8,
+    "employer_social": 1392.96,
+    "employer_health": 607.2,
+    "tax_advance": 612.45,
+    "tax_withheld": 0.0,
+    "tax_bonus": 100.0,
+    "other_deductions": 150.0,
+    "social_fund": 32.4,
+    "net": 4315.87
+   }
+  }
+ ]
+}

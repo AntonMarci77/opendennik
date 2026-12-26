@@ -1,0 +1,16 @@
+{
+ "faktura_papiernictvo.pdf": "book",
+ "faktura_operator_2026-12b.pdf": "book",
+ "blok_phm.png": "book",
+ "sken_bloky.pdf": "book",
+ "zmluva_o_dielo.pdf": "skip",
+ "faktura_hotel.pdf": "ask",
+ "faktura_ina_firma.pdf": "skip",
+ "zalohova_faktura_skolenie.pdf": "ask",
+ "vypis_2026-12.pdf": "statement",
+ "mzdy_rekapitulacia_2026-11.pdf": "payroll",
+ "dobropis_papiernictvo.pdf": "book",
+ "faktura_preklady.docx": "book",
+ "vyuctovanie_sluzieb_2026-11.xlsx": "book",
+ "foto_dva_bloky.jpg": "book"
+}

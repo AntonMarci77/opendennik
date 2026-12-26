@@ -1,0 +1,52 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "proforma",
+   "supplier": {
+    "name": "Školenia Vzor, s. r. o.",
+    "ico": "99000081",
+    "dic": "2099000081",
+    "ic_dph": "SK2099000081",
+    "street": "Učebná 4",
+    "zip": "94901",
+    "city": "Nitra",
+    "country": "SK",
+    "iban": "SK7702000000001000000081"
+   },
+   "customer": {
+    "name": "DEMO Ateliér s. r. o.",
+    "ico": "99999999",
+    "dic": "2099999999",
+    "ic_dph": "SK2099999999",
+    "person": false
+   },
+   "number": "ZF260090",
+   "vs": "260090",
+   "date_issue": "2026-12-11",
+   "date_tax": "2026-12-11",
+   "date_due": "2026-12-18",
+   "currency": "EUR",
+   "total": 492.0,
+   "total_net": 400.0,
+   "vat_total": 92.0,
+   "lines": [
+    {
+     "name": "Školenie BIM, účastnícky poplatok",
+     "base": 400.0,
+     "rate": 23,
+     "vat": 92.0
+    }
+   ],
+   "payment": "transfer",
+   "paid": false,
+   "statement": null,
+   "parties": [],
+   "summary": "Zálohová faktúra za školenie",
+   "unreadable": [],
+   "confidence": 0.95
+  }
+ ]
+}

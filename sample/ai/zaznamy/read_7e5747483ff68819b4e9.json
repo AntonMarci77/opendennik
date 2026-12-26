@@ -1,0 +1,51 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "invoice",
+   "supplier": {
+    "name": "Grafik Vzor, s. r. o.",
+    "ico": "99000078",
+    "dic": "2099000078",
+    "ic_dph": "SK2099000078",
+    "street": null,
+    "zip": null,
+    "city": null,
+    "country": "SK",
+    "iban": null
+   },
+   "customer": {
+    "name": "Iná Firma, s. r. o.",
+    "ico": "99000077",
+    "ic_dph": "SK2099000077",
+    "person": false
+   },
+   "number": "2026118",
+   "vs": "2026118",
+   "date_issue": "2026-12-05",
+   "date_tax": "2026-12-05",
+   "date_due": "2026-12-19",
+   "currency": "EUR",
+   "total": 369.0,
+   "total_net": 300.0,
+   "vat_total": 69.0,
+   "lines": [
+    {
+     "name": "Grafické práce",
+     "base": 300.0,
+     "rate": 23,
+     "vat": 69.0
+    }
+   ],
+   "payment": "transfer",
+   "paid": false,
+   "statement": null,
+   "parties": [],
+   "summary": "Faktúra za grafické práce",
+   "unreadable": [],
+   "confidence": 0.95
+  }
+ ]
+}

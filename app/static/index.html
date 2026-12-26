@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenDenník</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <b id="brand" title="Moje firmy (Alt+0)" style="cursor:pointer">OpenDenník</b>
+  <select id="company" title="Firma"></select>
+  <nav id="nav"></nav>
+  <span style="flex:1"></span>
+  <span id="period"></span>
+  <span id="whoami"></span>
+  <label id="userbox" style="color:#9fb3ad" title="Meno sa zapisuje k zaúčtovaným dokladom a do audit logu"><span data-t>účtovník</span> <input id="user" style="width:110px" placeholder="meno"></label>
+  <select id="lang" title="Jazyk rozhrania"><option value="sk">SK</option><option value="en">EN</option></select>
+  <a href="/docs" target="_blank" style="color:#9fb3ad">API</a>
+</header>
+<div id="wrap"><main id="main"></main><aside id="pane"></aside></div>
+<datalist id="dl-acct"></datalist><datalist id="dl-synt"></datalist><datalist id="dl-an"></datalist><datalist id="dl-partner"></datalist><datalist id="dl-center"></datalist>
+<datalist id="dl-project"></datalist><datalist id="dl-vat"></datalist><datalist id="dl-dppo"></datalist><datalist id="dl-vehicle"></datalist><datalist id="dl-kind"></datalist>
+<div id="toast"></div>
+<script src="/static/i18n_en.js"></script>
+<script src="/static/i18n_en_srv.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

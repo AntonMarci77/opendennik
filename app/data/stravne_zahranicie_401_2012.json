@@ -1,0 +1,1129 @@
+{
+"zdroj": "opatrenie MF SR č. 401/2012 Z. z. v znení opatrenia č. 9/2026 Z. z., znenie účinné od 30. 1. 2026",
+"url": "https://static.slov-lex.sk/static/SK/ZZ/2012/401/20260130.html",
+"overene": "2026-12-19",
+"krajiny": [
+{
+"krajina": "Afganistan",
+"mena": "EUR",
+"sadzba": 32.0
+},
+{
+"krajina": "Albánsko",
+"mena": "EUR",
+"sadzba": 33.0
+},
+{
+"krajina": "Alžírsko",
+"mena": "USD",
+"sadzba": 42.0
+},
+{
+"krajina": "Andorra",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Angola",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Antigua a Barbuda",
+"mena": "USD",
+"sadzba": 52.0
+},
+{
+"krajina": "Argentína",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Arménsko",
+"mena": "EUR",
+"sadzba": 27.0
+},
+{
+"krajina": "Austrália",
+"mena": "AUD",
+"sadzba": 74.0
+},
+{
+"krajina": "Azerbajdžan",
+"mena": "EUR",
+"sadzba": 28.0
+},
+{
+"krajina": "Bahamy",
+"mena": "USD",
+"sadzba": 47.0
+},
+{
+"krajina": "Bahrajn",
+"mena": "EUR",
+"sadzba": 39.0
+},
+{
+"krajina": "Bangladéš",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Barbados",
+"mena": "USD",
+"sadzba": 54.0
+},
+{
+"krajina": "Belgicko",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Belize",
+"mena": "USD",
+"sadzba": 45.0
+},
+{
+"krajina": "Benin",
+"mena": "USD",
+"sadzba": 47.0
+},
+{
+"krajina": "Bhután",
+"mena": "EUR",
+"sadzba": 30.0
+},
+{
+"krajina": "Bielorusko",
+"mena": "EUR",
+"sadzba": 39.0
+},
+{
+"krajina": "Bolívia",
+"mena": "EUR",
+"sadzba": 32.0
+},
+{
+"krajina": "Bosna a Hercegovina",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Botswana",
+"mena": "EUR",
+"sadzba": 33.0
+},
+{
+"krajina": "Brazília",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Brunej",
+"mena": "EUR",
+"sadzba": 27.0
+},
+{
+"krajina": "Bulharsko",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Burkina",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Burundi",
+"mena": "EUR",
+"sadzba": 43.0
+},
+{
+"krajina": "Cyprus",
+"mena": "EUR",
+"sadzba": 41.0
+},
+{
+"krajina": "Čad",
+"mena": "EUR",
+"sadzba": 39.0
+},
+{
+"krajina": "Česko",
+"mena": "CZK",
+"sadzba": 600.0
+},
+{
+"krajina": "Čile",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Čierna Hora",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Čína",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Dánsko",
+"mena": "DKK",
+"sadzba": 380.0
+},
+{
+"krajina": "Dominika",
+"mena": "USD",
+"sadzba": 41.0
+},
+{
+"krajina": "Dominikánska republika",
+"mena": "USD",
+"sadzba": 50.0
+},
+{
+"krajina": "Džibutsko",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Egypt",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Ekvádor",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Eritrea",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Estónsko",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Etiópia",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Fidži",
+"mena": "AUD",
+"sadzba": 55.0
+},
+{
+"krajina": "Filipíny",
+"mena": "EUR",
+"sadzba": 31.0
+},
+{
+"krajina": "Fínsko",
+"mena": "EUR",
+"sadzba": 50.0
+},
+{
+"krajina": "Francúzsko",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Gabon",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Gambia",
+"mena": "USD",
+"sadzba": 33.0
+},
+{
+"krajina": "Ghana",
+"mena": "USD",
+"sadzba": 55.0
+},
+{
+"krajina": "Grécko",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Grenada",
+"mena": "USD",
+"sadzba": 46.0
+},
+{
+"krajina": "Gruzínsko",
+"mena": "EUR",
+"sadzba": 29.0
+},
+{
+"krajina": "Guatemala",
+"mena": "USD",
+"sadzba": 38.0
+},
+{
+"krajina": "Guinea",
+"mena": "USD",
+"sadzba": 43.0
+},
+{
+"krajina": "Guinea-Bissau",
+"mena": "USD",
+"sadzba": 46.0
+},
+{
+"krajina": "Guyana",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Haiti",
+"mena": "USD",
+"sadzba": 55.0
+},
+{
+"krajina": "Holandsko",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Honduras",
+"mena": "USD",
+"sadzba": 38.0
+},
+{
+"krajina": "tChorvátsko",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "India",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Indonézia",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Irak",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Irán",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Írsko",
+"mena": "EUR",
+"sadzba": 53.0
+},
+{
+"krajina": "Island",
+"mena": "EUR",
+"sadzba": 55.0
+},
+{
+"krajina": "Izrael",
+"mena": "EUR",
+"sadzba": 48.0
+},
+{
+"krajina": "Jamajka",
+"mena": "USD",
+"sadzba": 56.0
+},
+{
+"krajina": "Japonsko",
+"mena": "JPY",
+"sadzba": 6500.0
+},
+{
+"krajina": "Jemen",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Jordánsko",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Južná Afrika",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Južný Sudán",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Kambodža",
+"mena": "EUR",
+"sadzba": 29.0
+},
+{
+"krajina": "Kamerun",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Kanada",
+"mena": "CAD",
+"sadzba": 65.0
+},
+{
+"krajina": "Kapverdy",
+"mena": "USD",
+"sadzba": 38.0
+},
+{
+"krajina": "Katar",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Kazachstan",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Keňa",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Kirgizsko",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Kiribati",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Kolumbia",
+"mena": "EUR",
+"sadzba": 39.0
+},
+{
+"krajina": "Komory",
+"mena": "EUR",
+"sadzba": 27.0
+},
+{
+"krajina": "Konžská demokratická republika",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Konžská republika",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Kórejská ľudovodemokratická republika",
+"mena": "EUR",
+"sadzba": 34.0
+},
+{
+"krajina": "Kórejská republika",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Kostarika",
+"mena": "USD",
+"sadzba": 45.0
+},
+{
+"krajina": "Kuba",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Kuvajt",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Laos",
+"mena": "EUR",
+"sadzba": 34.0
+},
+{
+"krajina": "Lesotho",
+"mena": "EUR",
+"sadzba": 32.0
+},
+{
+"krajina": "Libanon",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Libéria",
+"mena": "USD",
+"sadzba": 55.0
+},
+{
+"krajina": "Líbya",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Lichtenštajnsko",
+"mena": "CHF",
+"sadzba": 80.0
+},
+{
+"krajina": "Litva",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Lotyšsko",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Luxembursko",
+"mena": "EUR",
+"sadzba": 50.0
+},
+{
+"krajina": "Macedónsko",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Madagaskar",
+"mena": "EUR",
+"sadzba": 31.0
+},
+{
+"krajina": "Maďarsko",
+"mena": "EUR",
+"sadzba": 39.0
+},
+{
+"krajina": "Malajzia",
+"mena": "EUR",
+"sadzba": 32.0
+},
+{
+"krajina": "Malawi",
+"mena": "EUR",
+"sadzba": 34.0
+},
+{
+"krajina": "Maldivy",
+"mena": "EUR",
+"sadzba": 41.0
+},
+{
+"krajina": "Mali",
+"mena": "USD",
+"sadzba": 46.0
+},
+{
+"krajina": "Malta",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Maroko",
+"mena": "USD",
+"sadzba": 35.0
+},
+{
+"krajina": "Marshallove ostrovy",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Maurícius",
+"mena": "EUR",
+"sadzba": 34.0
+},
+{
+"krajina": "Mauritánia",
+"mena": "EUR",
+"sadzba": 30.0
+},
+{
+"krajina": "Mexiko",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Mikronézia",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Mjanmarsko",
+"mena": "EUR",
+"sadzba": 41.0
+},
+{
+"krajina": "Moldavsko",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Monako",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Mongolsko",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Mozambik",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Namíbia",
+"mena": "EUR",
+"sadzba": 31.0
+},
+{
+"krajina": "Nauru",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Nemecko",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Nepál",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Niger",
+"mena": "USD",
+"sadzba": 42.0
+},
+{
+"krajina": "Nigéria",
+"mena": "EUR",
+"sadzba": 47.0
+},
+{
+"krajina": "Nikaragua",
+"mena": "USD",
+"sadzba": 44.0
+},
+{
+"krajina": "Nórsko",
+"mena": "NOK",
+"sadzba": 420.0
+},
+{
+"krajina": "Nový Zéland",
+"mena": "USD",
+"sadzba": 48.0
+},
+{
+"krajina": "Omán",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Pakistan",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Palau",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Panama",
+"mena": "USD",
+"sadzba": 42.0
+},
+{
+"krajina": "Papua-Nová Guinea",
+"mena": "EUR",
+"sadzba": 30.0
+},
+{
+"krajina": "Paraguaj",
+"mena": "EUR",
+"sadzba": 31.0
+},
+{
+"krajina": "Peru",
+"mena": "EUR",
+"sadzba": 40.0
+},
+{
+"krajina": "Pobrežie Slonoviny",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Poľsko",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Portugalsko",
+"mena": "EUR",
+"sadzba": 43.0
+},
+{
+"krajina": "Rakúsko",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Rovníková Guinea",
+"mena": "USD",
+"sadzba": 45.0
+},
+{
+"krajina": "Rumunsko",
+"mena": "EUR",
+"sadzba": 43.0
+},
+{
+"krajina": "Rusko",
+"mena": "EUR",
+"sadzba": 39.0
+},
+{
+"krajina": "Rwanda",
+"mena": "EUR",
+"sadzba": 41.0
+},
+{
+"krajina": "Salvádor",
+"mena": "USD",
+"sadzba": 40.0
+},
+{
+"krajina": "Samoa",
+"mena": "USD",
+"sadzba": 36.0
+},
+{
+"krajina": "San Maríno",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Saudská Arábia",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Senegal",
+"mena": "USD",
+"sadzba": 41.0
+},
+{
+"krajina": "Seychely",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Sierra Leone",
+"mena": "USD",
+"sadzba": 48.0
+},
+{
+"krajina": "Singapur",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Slovinsko",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Somálsko",
+"mena": "EUR",
+"sadzba": 32.0
+},
+{
+"krajina": "Spojené arabské emiráty",
+"mena": "EUR",
+"sadzba": 35.0
+},
+{
+"krajina": "Spojené kráľovstvo",
+"mena": "GBP",
+"sadzba": 37.0
+},
+{
+"krajina": "Spojené štáty",
+"mena": "USD",
+"sadzba": 60.0
+},
+{
+"krajina": "Srbsko",
+"mena": "EUR",
+"sadzba": 43.0
+},
+{
+"krajina": "Srí Lanka",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Stredoafrická republika",
+"mena": "USD",
+"sadzba": 31.0
+},
+{
+"krajina": "Sudán",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Surinam",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Svazijsko",
+"mena": "EUR",
+"sadzba": 29.0
+},
+{
+"krajina": "Svätá Lucia",
+"mena": "USD",
+"sadzba": 40.0
+},
+{
+"krajina": "Svätý Krištof a Nevis",
+"mena": "USD",
+"sadzba": 57.0
+},
+{
+"krajina": "Svätý Tomáš a Princov Ostrov",
+"mena": "USD",
+"sadzba": 37.0
+},
+{
+"krajina": "Svätý Vincent a Grenadíny",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Sýria",
+"mena": "EUR",
+"sadzba": 30.0
+},
+{
+"krajina": "Šalamúnove ostrovy",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Španielsko",
+"mena": "EUR",
+"sadzba": 43.0
+},
+{
+"krajina": "Švajčiarsko",
+"mena": "CHF",
+"sadzba": 80.0
+},
+{
+"krajina": "Švédsko",
+"mena": "SEK",
+"sadzba": 455.0
+},
+{
+"krajina": "Tadžikistan",
+"mena": "EUR",
+"sadzba": 32.0
+},
+{
+"krajina": "Taliansko",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Tanzánia",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Thajsko",
+"mena": "EUR",
+"sadzba": 31.0
+},
+{
+"krajina": "Togo",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Tonga",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Trinidad a Tobago",
+"mena": "USD",
+"sadzba": 56.0
+},
+{
+"krajina": "Tunisko",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Turecko",
+"mena": "EUR",
+"sadzba": 44.0
+},
+{
+"krajina": "Turkménsko",
+"mena": "EUR",
+"sadzba": 33.0
+},
+{
+"krajina": "Tuvalu",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Uganda",
+"mena": "EUR",
+"sadzba": 42.0
+},
+{
+"krajina": "Ukrajina",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Uruguaj",
+"mena": "EUR",
+"sadzba": 37.0
+},
+{
+"krajina": "Uzbekistan",
+"mena": "EUR",
+"sadzba": 39.0
+},
+{
+"krajina": "Vanuatu",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Vatikán",
+"mena": "EUR",
+"sadzba": 45.0
+},
+{
+"krajina": "Venezuela",
+"mena": "EUR",
+"sadzba": 46.0
+},
+{
+"krajina": "Vietnam",
+"mena": "EUR",
+"sadzba": 36.0
+},
+{
+"krajina": "Východný Timor",
+"mena": "EUR",
+"sadzba": 38.0
+},
+{
+"krajina": "Zambia",
+"mena": "EUR",
+"sadzba": 33.0
+},
+{
+"krajina": "Zimbabwe",
+"mena": "EUR",
+"sadzba": 39.0
+}
+],
+"cestna_doprava": [
+{
+"krajina": "Belgicko",
+"mena": "EUR",
+"sadzba": 63.0
+},
+{
+"krajina": "Bielorusko",
+"mena": "EUR",
+"sadzba": 55.0
+},
+{
+"krajina": "Bulharsko",
+"mena": "EUR",
+"sadzba": 43.0
+},
+{
+"krajina": "Cyprus",
+"mena": "EUR",
+"sadzba": 57.0
+},
+{
+"krajina": "Česko",
+"mena": "CZK",
+"sadzba": 1200.0
+},
+{
+"krajina": "Dánsko",
+"mena": "DKK",
+"sadzba": 456.0
+},
+{
+"krajina": "Estónsko",
+"mena": "EUR",
+"sadzba": 50.0
+},
+{
+"krajina": "Fínsko",
+"mena": "EUR",
+"sadzba": 60.0
+},
+{
+"krajina": "Francúzsko",
+"mena": "EUR",
+"sadzba": 63.0
+},
+{
+"krajina": "Grécko",
+"mena": "EUR",
+"sadzba": 59.0
+},
+{
+"krajina": "Holandsko",
+"mena": "EUR",
+"sadzba": 63.0
+},
+{
+"krajina": "Chorvátsko",
+"mena": "EUR",
+"sadzba": 56.0
+},
+{
+"krajina": "Írsko",
+"mena": "EUR",
+"sadzba": 64.0
+},
+{
+"krajina": "Litva",
+"mena": "EUR",
+"sadzba": 56.0
+},
+{
+"krajina": "Lotyšsko",
+"mena": "EUR",
+"sadzba": 56.0
+},
+{
+"krajina": "Luxembursko",
+"mena": "EUR",
+"sadzba": 60.0
+},
+{
+"krajina": "Maďarsko",
+"mena": "EUR",
+"sadzba": 55.0
+},
+{
+"krajina": "Malta",
+"mena": "EUR",
+"sadzba": 54.0
+},
+{
+"krajina": "Nemecko",
+"mena": "EUR",
+"sadzba": 63.0
+},
+{
+"krajina": "Poľsko",
+"mena": "EUR",
+"sadzba": 52.0
+},
+{
+"krajina": "Portugalsko",
+"mena": "EUR",
+"sadzba": 60.0
+},
+{
+"krajina": "Rakúsko",
+"mena": "EUR",
+"sadzba": 63.0
+},
+{
+"krajina": "Rumunsko",
+"mena": "EUR",
+"sadzba": 60.0
+},
+{
+"krajina": "Rusko",
+"mena": "EUR",
+"sadzba": 55.0
+},
+{
+"krajina": "Slovinsko",
+"mena": "EUR",
+"sadzba": 53.0
+},
+{
+"krajina": "Srbsko",
+"mena": "EUR",
+"sadzba": 60.0
+},
+{
+"krajina": "Španielsko",
+"mena": "EUR",
+"sadzba": 60.0
+},
+{
+"krajina": "Švédsko",
+"mena": "SEK",
+"sadzba": 637.0
+},
+{
+"krajina": "Taliansko",
+"mena": "EUR",
+"sadzba": 63.0
+},
+{
+"krajina": "Turecko",
+"mena": "EUR",
+"sadzba": 62.0
+},
+{
+"krajina": "Ukrajina",
+"mena": "EUR",
+"sadzba": 52.0
+}
+]
+}

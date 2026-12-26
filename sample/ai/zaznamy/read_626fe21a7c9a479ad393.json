@@ -1,0 +1,88 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "receipt",
+   "supplier": {
+    "name": "Parkovanie Centrum, s. r. o.",
+    "ico": "99000042",
+    "dic": null,
+    "ic_dph": "SK2099000042",
+    "street": null,
+    "zip": null,
+    "city": null,
+    "country": "SK",
+    "iban": null
+   },
+   "customer": {},
+   "number": "0003/0101",
+   "vs": null,
+   "date_issue": "2026-12-10",
+   "date_tax": "2026-12-10",
+   "date_due": null,
+   "currency": "EUR",
+   "total": 6.0,
+   "total_net": 4.88,
+   "vat_total": 1.12,
+   "lines": [
+    {
+     "name": "Parkovné 2 h",
+     "base": 4.88,
+     "rate": 23,
+     "vat": 1.12
+    }
+   ],
+   "payment": "cash",
+   "paid": true,
+   "statement": null,
+   "parties": [],
+   "summary": "Blok za parkovné",
+   "unreadable": [],
+   "confidence": 0.95
+  },
+  {
+   "pages": [
+    2
+   ],
+   "type": "receipt",
+   "supplier": {
+    "name": "Kaviareň Vzor",
+    "ico": "99000043",
+    "dic": null,
+    "ic_dph": "SK2099000043",
+    "street": null,
+    "zip": null,
+    "city": null,
+    "country": "SK",
+    "iban": null
+   },
+   "customer": {},
+   "number": "0007/0220",
+   "vs": null,
+   "date_issue": "2026-12-10",
+   "date_tax": "2026-12-10",
+   "date_due": null,
+   "currency": "EUR",
+   "total": 13.0,
+   "total_net": 10.57,
+   "vat_total": 2.43,
+   "lines": [
+    {
+     "name": "Občerstvenie - káva a minerálka",
+     "base": 10.57,
+     "rate": 23,
+     "vat": 2.43
+    }
+   ],
+   "payment": "card",
+   "paid": true,
+   "statement": null,
+   "parties": [],
+   "summary": "Blok z kaviarne, občerstvenie",
+   "unreadable": [],
+   "confidence": 0.95
+  }
+ ]
+}

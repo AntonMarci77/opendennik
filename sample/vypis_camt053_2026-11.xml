@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt>
+    <GrpHdr><MsgId>DEMO-2026-11</MsgId><CreDtTm>2026-12-01T06:00:00</CreDtTm></GrpHdr>
+    <Stmt>
+      <Id>2026/011</Id><ElctrncSeqNb>11</ElctrncSeqNb>
+      <Acct><Id><IBAN>SK2111000000002900009999</IBAN></Id></Acct>
+      <Ntry><Amt Ccy="EUR">12300.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-11-20</Dt></BookgDt><NtryDtls><TxDtls><Refs><EndToEndId>/VS2026011</EndToEndId></Refs><RltdPties><Dbtr><Nm>Vzorový odberateľ, a. s.</Nm></Dbtr></RltdPties><RmtInf><Ustrd>FA 2026011</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+      <Ntry><Amt Ccy="EUR">1476.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-18</Dt></BookgDt><NtryDtls><TxDtls><Refs><EndToEndId>/VS2026110045</EndToEndId></Refs><RltdPties><Cdtr><Nm>Vzorový prenajímateľ, s. r. o.</Nm></Cdtr><CdtrAcct><Id><IBAN>SK2309000000005000000001</IBAN></Id></CdtrAcct></RltdPties><RmtInf><Ustrd>nájom 11/2026</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+      <Ntry><Amt Ccy="EUR">703.19</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-16</Dt></BookgDt><NtryDtls><TxDtls><Refs><EndToEndId>/VS7700123</EndToEndId></Refs><RltdPties><Cdtr><Nm>Vzorová banka, a. s.</Nm></Cdtr></RltdPties><RmtInf><Ustrd>splátka úveru</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+      <Ntry><Amt Ccy="EUR">553.50</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-05</Dt></BookgDt><NtryDtls><TxDtls><Refs><EndToEndId>/VS308711</EndToEndId></Refs><RltdPties><Cdtr><Nm>Vzorový lízing, s. r. o.</Nm></Cdtr></RltdPties><RmtInf><Ustrd>nájomné vozidlo</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+      <Ntry><Amt Ccy="EUR">9.90</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-30</Dt></BookgDt><NtryDtls><TxDtls><RmtInf><Ustrd>Poplatok za vedenie účtu</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+      <Ntry><Amt Ccy="EUR">690.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-25</Dt></BookgDt><NtryDtls><TxDtls><Refs><EndToEndId>/VS1100102026</EndToEndId></Refs><RltdPties><Cdtr><Nm>Finančné riaditeľstvo SR</Nm></Cdtr></RltdPties><RmtInf><Ustrd>DPH 10/2026</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+      <Ntry><Amt Ccy="EUR">250.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-27</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Neznámy príjemca</Nm></Cdtr></RltdPties><RmtInf><Ustrd>platba kartou</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

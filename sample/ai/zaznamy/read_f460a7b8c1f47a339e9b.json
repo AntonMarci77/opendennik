@@ -1,0 +1,53 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "credit_note",
+   "supplier": {
+    "name": "Papiernictvo Vzor, s. r. o.",
+    "ico": "99000031",
+    "dic": "2099000031",
+    "ic_dph": "SK2099000031",
+    "street": "Obchodná 12",
+    "zip": "81106",
+    "city": "Bratislava",
+    "country": "SK",
+    "iban": "SK6402000000001000000031"
+   },
+   "customer": {
+    "name": "DEMO Ateliér s. r. o.",
+    "ico": "99999999",
+    "dic": "2099999999",
+    "ic_dph": "SK2099999999",
+    "person": false
+   },
+   "number": "D2026012",
+   "vs": "2026012",
+   "date_issue": "2026-12-15",
+   "date_tax": "2026-12-15",
+   "date_due": "2026-12-29",
+   "currency": "EUR",
+   "total": 79.34,
+   "total_net": 64.5,
+   "vat_total": 14.84,
+   "lines": [
+    {
+     "name": "Vrátený toner do tlačiarne",
+     "base": 64.5,
+     "rate": 23,
+     "vat": 14.84
+    }
+   ],
+   "payment": "transfer",
+   "paid": false,
+   "statement": null,
+   "parties": [],
+   "summary": "Dobropis za vrátený toner",
+   "unreadable": [],
+   "confidence": 0.95,
+   "ref_number": "20260471"
+  }
+ ]
+}

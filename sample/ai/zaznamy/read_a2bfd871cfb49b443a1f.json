@@ -1,0 +1,55 @@
+{
+ "documents": [
+  {
+   "pages": [
+    1
+   ],
+   "type": "invoice",
+   "supplier": {
+    "name": "Hotel Vzor Košice, a. s.",
+    "ico": "99000061",
+    "dic": "2099000061",
+    "ic_dph": "SK2099000061",
+    "street": "Hlavná 20",
+    "zip": "04001",
+    "city": "Košice",
+    "country": "SK",
+    "iban": "SK1009000000005000000061"
+   },
+   "customer": {
+    "name": "Ing. Peter Demo",
+    "person": true
+   },
+   "number": "H-2026-3312",
+   "vs": null,
+   "date_issue": "2026-12-10",
+   "date_tax": "2026-12-10",
+   "date_due": "2026-12-10",
+   "currency": "EUR",
+   "total": 180.0,
+   "total_net": 171.43,
+   "vat_total": 8.57,
+   "lines": [
+    {
+     "name": "Ubytovanie 2 noci, 08.-10.12.2026",
+     "base": 152.38,
+     "rate": 5,
+     "vat": 7.62
+    },
+    {
+     "name": "Raňajky 2x",
+     "base": 19.05,
+     "rate": 5,
+     "vat": 0.95
+    }
+   ],
+   "payment": "card",
+   "paid": true,
+   "statement": null,
+   "parties": [],
+   "summary": "Faktúra za ubytovanie v hoteli",
+   "unreadable": [],
+   "confidence": 0.95
+  }
+ ]
+}

@@ -1,0 +1,313 @@
+/* Písmo Fira Sans (licencia SIL OFL 1.1, fonts/OFL.txt) je priložené v programe: nič sa nesťahuje z internetu a obrazovka vyzerá
+   rovnako na každom počítači. Číslice sú všade rovnako široké (tnum), takže sumy aj čísla účtov stoja pod sebou. */
+@font-face{font-family:"Fira Sans";font-style:normal;font-display:swap;font-weight:400;src:url(fonts/fira-sans-latin-ext-400-normal.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Fira Sans";font-style:normal;font-display:swap;font-weight:400;src:url(fonts/fira-sans-latin-400-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Fira Sans";font-style:normal;font-display:swap;font-weight:500;src:url(fonts/fira-sans-latin-ext-500-normal.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Fira Sans";font-style:normal;font-display:swap;font-weight:500;src:url(fonts/fira-sans-latin-500-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Fira Sans";font-style:normal;font-display:swap;font-weight:600;src:url(fonts/fira-sans-latin-ext-600-normal.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Fira Sans";font-style:normal;font-display:swap;font-weight:600;src:url(fonts/fira-sans-latin-600-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+/* Farby: papier (pozadie), hárok (karty a tabuľky), atrament, grafit (vedľajší text), linka a silná linka, zelená účtovnej knihy.
+   --mono ostáva meno premennej pre čísla účtov a účty T; je to to isté písmo s rovnako širokými číslicami, nie strojové písmo. */
+:root{--bg:#f2f4f3;--panel:#fff;--ink:#17211e;--mute:#5b6663;--line:#dde3e0;--line2:#c2cbc7;--head:#f6f8f7;--acc:#0b5d4b;--acc-d:#084a3b;--acc2:#e3efeb;--warn:#b45309;--warnbg:#fff6e0;--bad:#b42318;--badbg:#fdeceb;
+  --sans:"Fira Sans","Segoe UI",system-ui,sans-serif;--mono:"Fira Sans","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:13px/1.35 var(--sans);font-variant-numeric:tabular-nums;font-feature-settings:"tnum";color:var(--ink);background:var(--bg);display:flex;flex-direction:column;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+header{display:flex;align-items:center;gap:12px;padding:0 12px;background:#12201c;color:#fff;height:44px;flex:none}
+header b{font-size:16px;font-weight:600;letter-spacing:.01em}
+header select,header input{background:#22312c;color:#fff;border:1px solid #3d4c47;border-radius:5px;padding:4px 6px;font:inherit}
+header select:hover,header input:hover{border-color:#5d6f69}
+nav{display:flex;gap:2px;margin-left:8px;height:100%}
+nav a{color:#c9d1ce;text-decoration:none;padding:0 8px;white-space:nowrap;display:flex;align-items:center;border-bottom:3px solid transparent;cursor:pointer}
+nav a:hover,nav details.more summary:hover{color:#fff;background:#1b2b26}nav a.on{color:#fff;border-bottom-color:#7fd1b9;font-weight:500}
+nav a .n{background:var(--warn);color:#fff;border-radius:9px;padding:0 6px;margin-left:5px;font-size:11px}
+#wrap{flex:1;display:flex;min-height:0}
+main{flex:1;min-width:0;overflow:auto;padding:12px}
+aside{width:40%;max-width:640px;min-width:380px;border-left:1px solid var(--line2);background:var(--panel);overflow:auto;padding:12px;display:none}
+aside.open{display:flex;flex-direction:column;overflow:hidden}
+/* náhľad dokladu: hore pevná časť (názov, tlačidlá, riadky návrhu), pod ňou príloha na celú zvyšnú výšku a ostatné údaje */
+.pane-head{flex:none;max-height:62%;overflow:auto;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.pane-body{flex:1;min-height:0;overflow:auto;padding-top:8px}
+.pane-body .prev{height:100%;min-height:420px;display:block;margin-bottom:10px}
+.pane-body img.prev{height:auto;min-height:0;object-fit:initial}
+#wrap.paned.wide aside{width:68%;max-width:none}
+input.cell{border:1px solid transparent;background:transparent;padding:2px 3px;font:inherit;min-width:0;box-sizing:border-box}
+input.cell:hover,input.cell:focus{border-color:var(--acc);background:#fff}
+input.cell.saved{background:var(--acc2)}
+input.cell.bad{border-color:var(--bad);background:var(--badbg)}
+h2{font-size:17px;font-weight:600;letter-spacing:-.005em;margin:0 0 8px}h3{font-size:13px;font-weight:600;margin:16px 0 8px;color:var(--acc)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.bar label{color:var(--mute);display:flex;gap:4px;align-items:center}
+input,select,textarea,button{font:inherit}
+input,select,textarea{border:1px solid var(--line2);border-radius:5px;padding:4px 6px;background:#fff;color:var(--ink)}
+input:hover,select:hover,textarea:hover{border-color:#9fada8}
+input::placeholder,textarea::placeholder{color:#8d9895}
+input:focus,select:focus,textarea:focus,td:focus{outline:2px solid var(--acc);outline-offset:-1px}
+input[type=checkbox],input[type=radio]{accent-color:var(--acc)}
+button{border:1px solid var(--acc);background:var(--acc);color:#fff;border-radius:5px;padding:4px 12px;cursor:pointer;font-weight:500;transition:background-color .08s,border-color .08s}
+button:hover{background:var(--acc-d);border-color:var(--acc-d)}
+button.sec{background:#fff;color:var(--acc);border-color:#a9c2ba}button.sec:hover{border-color:var(--acc)}
+button.warn{background:var(--warn);border-color:var(--warn)}
+button:disabled{opacity:.5;cursor:default}
+/* Tabuľka ako list účtovnej knihy: vodorovné linky nesú riadky, zvislé sú len naznačené; hlavička je tichá a pod ňou silná linka;
+   súčtový riadok má linku nad sebou a dvojitú pod sebou, ako sa súčty podčiarkujú v knihe. */
+table{border-collapse:collapse;width:100%;background:var(--panel)}
+th,td{border:1px solid var(--line);border-left-color:#eef1f0;border-right-color:#eef1f0;padding:3px 6px;text-align:left;vertical-align:top}
+th:first-child,td:first-child{border-left-color:var(--line)}th:last-child,td:last-child{border-right-color:var(--line)}
+th{background:var(--head);color:#33403c;font-weight:600;position:sticky;top:0;z-index:1;white-space:nowrap;border-bottom:1px solid var(--line2);box-shadow:inset 0 -1px 0 var(--line2)}
+tr.sum:last-child td{border-top:1px solid var(--ink);border-bottom:3px double var(--ink);background:var(--panel)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.acct{font-family:var(--mono);font-weight:500;letter-spacing:.01em}
+tr.draft td{background:var(--warnbg)}
+/* stav riadku je aj 3 px pruh vľavo, takže výber (pozadie) a stav (pruh) sú vidieť naraz; v zozname dokladov je len pruh a značka stavu */
+tr.draft td:first-child,tr.pend td:first-child{box-shadow:inset 3px 0 0 var(--warn)}
+tr.inbox td:first-child{box-shadow:inset 3px 0 0 #aab5b1}
+tr.future td{color:var(--mute)}
+td.nw{white-space:nowrap}
+td.clip{max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note{margin:8px 0}
+tr.sel td{background:var(--acc2)}
+tr.sum td{font-weight:600;background:var(--head)}
+tr.grp td{font-weight:600;background:var(--head)}tr.ana td.acct{padding-left:18px;font-weight:400}      /* hlavná kniha: súčet účtu a pod ním jeho analytiky */
+tr.lvl td:first-child{padding-left:18px}
+td.ed{padding:0}td.ed input{width:100%;border:0;border-radius:0;padding:3px 6px;background:#fffbe8}
+tr.new td{padding:0;background:#f1f7f5}tr.new.busy td{opacity:.55;cursor:progress}tr.new input{width:100%;border:0;border-radius:0;background:transparent;padding:4px 6px}
+.link{color:var(--acc);cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px}.link:hover{text-decoration-style:solid}
+.tag{display:inline-block;border-radius:9px;padding:0 7px;font-size:12px;font-weight:500;line-height:17px;background:#e9edeb;color:var(--mute);white-space:nowrap}
+.tag.w{background:var(--warnbg);color:#9a4707}.tag.ok{background:var(--acc2);color:var(--acc)}.tag.bad{background:var(--badbg);color:var(--bad)}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}     /* minmax(0,..): široký obsah nevytlačí pravý stĺpec mimo obrazovky */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+.kpi{display:flex;gap:24px;flex-wrap:wrap}.kpi div b{display:block;font-size:20px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums}.kpi div span{color:var(--mute)}
+.warnbox{background:var(--warnbg);border:1px solid #f1dfb4;border-left:3px solid var(--warn);border-radius:5px;padding:8px 10px;margin:8px 0;color:#6f4305}
+pre{background:var(--head);border:1px solid var(--line);border-radius:5px;padding:8px;white-space:pre-wrap;font:12px/1.4 ui-monospace,"Cascadia Mono",Consolas,monospace}
+.drop{border:2px dashed var(--line2);border-radius:8px;padding:16px;text-align:center;color:var(--mute);background:#fafbfb}
+.drop.over{border-color:var(--acc);background:var(--acc2)}
+iframe.prev,img.prev{width:100%;height:420px;border:1px solid var(--line);background:#fafafa;object-fit:contain}
+#toast{position:fixed;right:16px;bottom:16px;background:var(--ink);color:#fff;padding:10px 14px;border-radius:8px;display:none;max-width:480px;z-index:9;box-shadow:0 8px 24px rgba(18,32,28,.28)}
+#toast.err{background:var(--bad)}
+.hint{color:var(--mute);font-size:12px}
+form.f{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-end}form.f label{display:flex;flex-direction:column;color:var(--mute);font-size:12px;min-width:0;width:170px;flex:0 1 auto}
+form.f label>input,form.f label>select{max-width:100%}      /* pole nesmie presahovať do susedného (Odberateľ cez Vystavená) */
+form.f label.w2{width:352px}
+.card>.tr{display:flex;justify-content:space-between;gap:12px}   /* súčty faktúry: "Na úhradu 0,00 EUR", nie "Na úhradu0,00 EUR" */
+@media(max-width:1100px){aside.open{position:fixed;right:0;top:44px;bottom:0;width:min(92vw,560px);box-shadow:-6px 0 18px rgba(0,0,0,.15)}.grid2{grid-template-columns:1fr}}
+
+td .an{font:12px/1.2 var(--sans);color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+td.hint{font-size:12px}
+.colmenu{position:relative}.colmenu summary{cursor:pointer;border:1px solid #a9c2ba;color:var(--acc);border-radius:5px;padding:4px 12px;background:#fff;list-style:none;font-weight:500}
+.colmenu>div{position:absolute;z-index:5;top:30px;left:0;background:#fff;border:1px solid var(--line2);border-radius:8px;padding:8px 10px;box-shadow:0 10px 28px rgba(18,32,28,.16);min-width:190px}
+.colmenu label{display:flex;gap:6px;color:var(--ink);padding:2px 0}
+
+tr.older td{background:var(--acc2);text-align:center;color:var(--mute)}
+.printonly{display:none}
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;align-items:start}
+.t{background:var(--panel);border:1px solid var(--line);border-radius:8px;font-size:12px;break-inside:avoid}
+.t .thd{padding:4px 8px;border-bottom:2px solid var(--ink);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t .tb{display:grid;grid-template-columns:1fr 1fr}
+.t .tb>div{padding:3px 6px;min-height:20px}.t .tb>div:first-child{border-right:2px solid var(--ink)}
+.t .tf>div{border-top:1px solid var(--line)}
+.t .tr{display:flex;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:12px}
+@media print{header,aside,#toast,.bar button,.bar a,.bar label,.bar details,tr.new,tr.older,tr.offchart{display:none!important}
+html,body{height:auto;display:block;background:#fff}#wrap{display:block;height:auto;overflow:visible}main{overflow:visible;padding:0}
+th{position:static}.printonly{display:block;font-weight:600;margin-bottom:6px}table{font-size:10px}.grid2{display:block}}
+.grid2{align-items:start}
+
+tr.offchart td,tr.offchart input{color:var(--mute)}
+@media print{td input,td select{border:0!important;background:transparent!important;appearance:none;-webkit-appearance:none}}
+/* hlavička na 1366 px: menej medzier, firma s pevnou šírkou, ostatné obrazovky v ponuke Evidencie, rok a zámky vpravo */
+header{gap:8px}header #company{max-width:150px}header #user{width:80px}
+nav{display:flex;align-self:stretch}nav a{padding:0 7px}
+nav details.more{position:relative;display:flex;align-items:center}
+nav details.more summary{color:#c3cdc9;cursor:pointer;padding:0 7px;white-space:nowrap;list-style:none;height:100%;display:flex;align-items:center;border-bottom:3px solid transparent}
+nav details.more summary::after{content:" \25BE";margin-left:4px}
+nav details.more.on summary{color:#fff;border-bottom-color:#7fd1b9}
+nav details.more .menu{position:absolute;top:44px;left:0;background:#12201c;border:1px solid #3d4c47;border-top:0;border-radius:0 0 8px 8px;z-index:20;min-width:190px;padding:4px 0;box-shadow:0 12px 28px rgba(0,0,0,.3)}
+nav details.more .menu a{padding:7px 12px;border-bottom:0}
+#period{display:flex;align-items:center;gap:6px;white-space:nowrap;min-width:0}#period select{flex:none}#period .tag{overflow:hidden;text-overflow:ellipsis;min-width:0}#whoami{white-space:nowrap;flex:none}#period .tag{background:#22312c;color:#c3cdc9}
+@media(max-width:1500px){header label span{display:none}#whoami span{display:inline-block;max-width:84px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}}
+#finder{position:fixed;top:54px;left:50%;transform:translateX(-50%);width:min(520px,92vw);background:var(--panel);border:1px solid var(--line2);border-radius:10px;box-shadow:0 18px 48px rgba(18,32,28,.3);z-index:50;padding:8px}
+#finder input{width:100%;box-sizing:border-box;font-size:15px;padding:6px 8px}
+#finder .opt{padding:6px 8px;cursor:pointer;border-radius:4px}#finder .opt.on,#finder .opt:hover{background:var(--acc2)}
+/* denník: lišta filtra ostáva hore, pod ňou hlavička tabuľky; zapísané riadky sú na jeden riadok, dlhý text je skrátený a celý v bubline */
+.bar.jbar{position:sticky;top:-12px;z-index:3;background:var(--bg);margin:-12px 0 0;padding:12px 0 8px}
+#jt th,#kj th{top:calc(var(--jbar, 12px) - 12px)}
+#jt{table-layout:fixed}
+#jt td.gc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#jt td.gc .an{display:inline;margin-left:5px;max-width:none}
+@media print{.bar.jbar{position:static}#jt td.gc{white-space:normal;max-width:none}}
+body.login header nav,body.login header #company,body.login header #period,body.login header #userbox,body.login header a{display:none}
+#whoami{white-space:nowrap}
+
+/* ---- Spoločné pravidlá. Nový prvok ich má dodržať, nie pridať vlastné čísla. ----
+   Medzery: len 4 / 8 / 12 / 16 / 24 px. Karta má výplň 12, medzi kartami a stĺpcami 12, lišta a obsah 8, skupiny formulára 16.
+   Tlačidlá: na obrazovke alebo v karte najviac jedno plné (hlavná akcia); .sec = ostatné; .danger = mazanie a rušenie, vždy posledné
+   a vždy s otázkou; odkaz na súbor v lište vyzerá ako .sec tlačidlo; prepínač pohľadu je .seg, nie tlačidlá.
+   Tabuľky: riadok 25 px, bunka 3 x 6; dátum, číslo dokladu, kód a suma sa nezalamujú; klikateľný riadok má triedu click;
+   vyplnené pole v bunke má triedu cell a vyzerá ako text, kým naň nepríde myš alebo kurzor.
+   Formuláre: form.f - popis nad poľom, šírka podľa obsahu triedou w-xs 70, w-s 110, (nič) 170, w-l 280, w2 352, w-full;
+   skupiny polí vo fieldset s nadpisom legend; tlačidlá pod formulárom vľavo: hlavné, vedľajšie, mazanie.
+   Pokyny: .hint; dlhší ako 140 znakov sa sám zbalí (prvá veta ostáva), údaj nesmie mať písmo pod 12 px. */
+:root{--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px}
+a{color:var(--acc)}a:visited{color:var(--acc)}
+.bar>a[href]:not(.plain),a.btn{display:inline-block;border:1px solid #a9c2ba;background:#fff;color:var(--acc);border-radius:5px;padding:4px 12px;text-decoration:none;white-space:nowrap;font-weight:500}
+.bar>a[href]:not(.plain){margin:0!important}
+.bar>a[href]:not(.plain):hover,a.btn:hover,button.sec:hover,.seg button:hover{background:var(--acc2);border-color:var(--acc)}
+button.danger{background:#fff;color:var(--bad);border-color:#e3a9a3}button.danger:hover{background:var(--badbg);border-color:var(--bad)}
+.bar>button.danger{margin-left:var(--s4)}
+button:focus-visible,a:focus-visible,.link:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.seg{display:inline-flex;border:1px solid #a9c2ba;border-radius:6px;overflow:hidden;flex:none;background:#fff}
+.seg button{border:0;border-radius:0;background:#fff;color:var(--acc);border-left:1px solid #cfdcd7}.seg button:first-child{border-left:0}
+.seg button.on,.seg button.on:hover{background:var(--acc);color:#fff}.seg button .n{background:var(--warn);color:#fff;border-radius:9px;padding:0 6px;margin-left:4px;font-size:11px}
+tbody tr.click{cursor:pointer}tbody tr.click:hover td{background:#f1f7f5}tbody tr.click.sel:hover td{background:var(--acc2)}
+.link,td.acct{white-space:nowrap}
+#jt td.x{padding:0;text-align:center}#jt td.x .link{display:block;min-width:22px;line-height:22px;text-decoration:none;opacity:0}
+#jt tr:hover td.x .link,#jt tr:focus-within td.x .link{opacity:1}
+form.f label>input,form.f label>select,form.f label>textarea{width:100%}
+form.f label.w-xs{width:70px}form.f label.w-s,form.f label:has(>input[placeholder^="DD.MM"]){width:110px}form.f label.w-l{width:280px}form.f label.w-full{width:100%}
+form.f fieldset{flex:1 1 100%}
+fieldset{border:0;border-top:1px solid var(--line);margin:var(--s4) 0 0;padding:var(--s2) 0 0;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-end;min-width:0}
+fieldset:first-child{margin-top:0}
+legend{color:var(--acc);font-weight:600;font-size:13px;padding:0 var(--s2) 0 0}
+.card>h3:first-child{margin-top:0}
+details.hint{margin:var(--s2) 0}details.hint>summary{cursor:pointer}details.hint>div{margin:var(--s1) 0 0 var(--s3)}
+.bar>details.hint{margin:0;flex:1 1 320px;min-width:0}
+p.hint{margin:var(--s2) 0}
+
+td:has(>input.cell:only-child){padding:0 2px}      /* vyplnené pole v bunke (názov účtu, vzor číselného radu) vyzerá ako text, kým naň nepríde myš alebo kurzor; prázdne polia na vyplnenie ostávajú orámované */
+/* karty obrazovky: prepínač .seg v lište pod názvom; formulár firmy v skupinách, tlačidlo Uložiť ostáva dole pri posúvaní */
+form.f label.chk{flex-direction:row;align-items:center;gap:var(--s1);width:auto;color:var(--ink);font-size:13px;padding-bottom:var(--s1);white-space:nowrap}form.f label.chk>input{width:auto}
+.card>.bar.foot{position:sticky;bottom:-12px;background:var(--panel);margin:var(--s3) 0 0;padding:var(--s2) 0;border-top:1px solid var(--line);z-index:2}
+td.clip.wide{max-width:560px}
+.scroll-x{overflow-x:auto;max-width:100%}      /* tabuľka širšia ako jej stĺpec sa posúva sama, nie cez susedný stĺpec */
+/* Doklady: ponuka Nový doklad, pustenie súborov kdekoľvek na obrazovku, pri otvorenom náhľade len hlavné stĺpce zoznamu */
+details.menu{position:relative;flex:none}
+details.menu>summary{list-style:none;cursor:pointer;border:1px solid var(--acc);background:var(--acc);color:#fff;border-radius:5px;padding:4px 12px;white-space:nowrap;font-weight:500}details.menu>summary:hover{background:var(--acc-d)}
+details.menu>summary::-webkit-details-marker{display:none}details.menu>summary::after{content:" \25BE"}
+details.menu>div{position:absolute;z-index:6;top:calc(100% + 4px);right:0;background:#fff;border:1px solid var(--line2);border-radius:8px;padding:var(--s1) 0;box-shadow:0 10px 28px rgba(18,32,28,.16);min-width:260px}
+details.menu .item{display:block;width:100%;text-align:left;border:0;border-radius:0;background:#fff;color:var(--ink);padding:var(--s1) var(--s3);white-space:nowrap;font-weight:400}
+details.menu .item:hover,details.menu .item:focus{background:var(--acc2);outline:0}
+details.menu hr{border:0;border-top:1px solid var(--line);margin:var(--s1) 0}
+main.dropping{outline:3px dashed var(--acc);outline-offset:-8px;background:var(--acc2)}
+#wrap.paned #dok .po{display:none}
+#dok tbody tr:focus{outline:2px solid var(--acc);outline-offset:-2px}
+input[type=search]{-webkit-appearance:none;appearance:none}
+/* ---- Vzhľad: doplnky k pravidlám vyššie; rozmery, medzery a výšky riadkov sa nemenia. ---- */
+::selection{background:#bfe0d6}
+*{scrollbar-width:thin;scrollbar-color:#b9c4c0 transparent}
+legend{font-weight:600}
+.hint{color:var(--mute)}
+details.hint>summary{color:var(--mute)}details.hint>summary:hover{color:var(--ink)}
+.t .thd{border-bottom-color:var(--ink);font-weight:500}.t .thd b{font-weight:600}
+.t .tb>div:first-child{border-right-color:var(--ink)}
+.t .tf>div{border-top:1px solid var(--ink)}
+input.cell.saved{transition:background-color .6s}
+/* prihlásenie, kód z e-mailu, nové heslo: jedna karta v strede, väčšie polia na písanie */
+body.login main{background:linear-gradient(180deg,#e7eeeb 0,var(--bg) 320px)}
+body.login main>.card{padding:24px;border-radius:10px;border-color:var(--line2);box-shadow:0 12px 32px rgba(18,32,28,.08)}
+body.login main>.card h3{font-size:18px;color:var(--ink);margin-bottom:12px}
+body.login main>.card input,body.login main>.card button{padding:8px 10px;font-size:14px}
+body.login main>.card label{color:var(--mute);font-size:12px;display:grid;gap:4px}
+#relogin{position:fixed;inset:0;z-index:8;overflow:auto;padding:0 12px;background:var(--bg)}      /* prihlásenie cez rozpísaný formulár (reLogin) */
+body.login main>.card p{margin:0 0 12px;line-height:1.45}
+
+tbody th{border-bottom:1px solid var(--line);box-shadow:none;font-weight:500;color:var(--mute)}      /* popis riadka v zvislej tabuľke (hlavička dokladu) nie je hlavička stĺpca */
+/* Evidencie: spoločný vzor obrazovky. Hlavička v jednom riadku: názov, filtre, vpravo obdobie a jedno hlavné tlačidlo.
+   Nový záznam je zbalená karta pod hlavičkou, polia v mriežke s popisom nad poľom. Zoznam sa zmestí na šírku obrazovky, riadky sa dajú
+   prejsť šípkami. Farby a rozmery len z premenných hore. */
+.ehead{flex-wrap:wrap;min-height:30px}.ehead>*{flex:none}.ehead h2{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}.ehead .sp{flex:1 1 0}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:var(--s2) var(--s3);align-items:end;margin:var(--s2) 0 var(--s3)}
+.fgrid label{display:flex;flex-direction:column;align-items:stretch;gap:2px;color:var(--mute);font-size:12px;min-width:0}
+.fgrid label>input,.fgrid label>select{width:100%!important;max-width:none!important;font-size:13px}
+.fgrid .w2{grid-column:span 2}.fgrid .w3{grid-column:span 3}
+form.f.fgrid{display:grid;align-items:end}form.f.fgrid label,form.f.fgrid label.w2{width:auto}      /* formulár, ktorý bol form.f (partner, platba dane, dividendy): mriežka vzoru má prednosť */
+.fgrid .grp{grid-column:1/-1;font-weight:600;font-size:13px;color:var(--acc);border-top:1px solid var(--line);padding-top:var(--s2);margin-top:var(--s1)}
+details.card.enew>summary{cursor:pointer;color:var(--acc);font-weight:500}details.card.enew>summary .hint{font-weight:400;margin-left:var(--s2)}
+details.card.enew:not([open]){padding-top:var(--s2);padding-bottom:var(--s2)}
+table.elist td{vertical-align:middle}table.elist td.note{white-space:normal}
+table.elist tbody tr.kb:focus{outline:none}table.elist tbody tr.kb:focus td{background:var(--acc2);box-shadow:inset 0 1px 0 var(--acc),inset 0 -1px 0 var(--acc)}
+table.elist td select,table.elist td input{width:100%;max-width:none!important}
+.empty{color:var(--mute);background:var(--panel);border:1px dashed var(--line2);border-radius:8px;padding:var(--s4);margin-bottom:var(--s3)}
+.dpane[hidden]{display:none}@media print{.dpane[hidden]{display:block!important}.grid2.dpane[hidden]{display:grid!important}#dph-tabs{display:none}}
+/* pod prihlasovacou kartou: odkaz na podmienky používania a riadok prevádzkovateľa */
+.loginfoot{max-width:520px;margin:calc(-60px + var(--s3)) auto 0;text-align:center;color:var(--mute);font-size:12px;line-height:1.6}.loginfoot a{color:var(--acc)}
+/* hlavná kniha klienta: tabuľka sa na úzkej obrazovke posúva vo vlastnom ráme, stránka nie */
+#khk{overflow-x:auto}#khk table{min-width:660px}
+/* Zóna klienta: najprv telefón. Dlaždice, veta s výhľadom a grafy prehľadu; na úzkej obrazovke má klient navigáciu
+   v dolnej lište (prvé štyri obrazovky a Viac) a meno, jazyk, heslo a odhlásenie pod tlačidlom ponuky. Kancelárie sa to netýka. */
+.kgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:12px}
+.ktile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
+.ktile .l{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.ktile .v{font-size:21px;font-weight:600;letter-spacing:-.01em;margin:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ktile .n{font-size:12px;color:var(--mute)}.ktile .n .bad{color:var(--bad);font-weight:500}
+.ktile.hl{background:var(--acc2);border-color:#c5ddd5}.ktile.good .v{color:var(--acc)}.ktile.badv .v{color:var(--bad)}
+.klead{font-size:15px;line-height:1.45;margin:0 0 12px;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:0 8px 8px 0}
+.kcols{display:grid;grid-template-columns:1fr 1fr;gap:12px}.kcols>*{min-width:0}.kcols .card{margin-bottom:0}.kcols{margin-bottom:12px}
+.kcols .card h3{margin:0 0 2px}
+.kchart{max-width:560px}.kchart svg{display:block;width:100%;height:auto;font-family:var(--sans)}
+.klegend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mute);margin-top:6px}
+.ksw{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;vertical-align:-1px;background:var(--acc)}
+.ksw.prev{background:#b9c4c0}.ksw.cost{background:#8fa39c}.ksw.out{background:repeating-linear-gradient(45deg,var(--acc) 0 2px,var(--acc2) 2px 5px);border:1px solid var(--acc)}
+.ksw.line{height:0;border-top:2px dashed var(--ink);border-radius:0;vertical-align:3px;background:none}
+.klist{overflow-x:auto}
+#hmenu{display:none;position:relative}#hmenu>summary{list-style:none;cursor:pointer;color:#fff;font-size:18px;padding:4px 8px;border:1px solid #3d4c47;border-radius:5px;background:#22312c}
+#hmenu>summary::-webkit-details-marker{display:none}
+#hmenu .hm{position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid var(--line2);border-radius:8px;box-shadow:0 10px 28px rgba(18,32,28,.2);min-width:200px;padding:4px 0;z-index:30}
+#hmenu .hm a{display:block;padding:10px 14px;color:var(--ink);cursor:pointer;font-size:14px}#hmenu .hm a:hover{background:var(--acc2)}
+nav details.kmore{display:none}
+.kup{display:none}
+@media(max-width:720px){
+  body.client header{gap:8px;padding:0 10px}
+  body.client header #company{flex:1;min-width:0;max-width:none}
+  body.client #whoami,body.client #lang,body.client #userbox,body.client header>span[style*="flex:1"]{display:none}
+  body.client #hmenu{display:block}
+  body.client nav{position:fixed;left:0;right:0;bottom:0;height:54px;margin:0;gap:0;background:#12201c;border-top:1px solid #2b3a35;z-index:25;display:grid;grid-auto-flow:column;grid-auto-columns:1fr}
+  body.client nav>a,body.client nav details.kmore>summary{justify-content:center;padding:0 4px;font-size:12.5px;border-bottom:0;border-top:3px solid transparent;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  body.client nav>a.on,body.client nav details.kmore.on>summary{border-top-color:#7fd1b9;border-bottom-color:transparent}
+  body.client nav.many>a:nth-of-type(n+5){display:none}
+  body.client nav details.kmore{display:flex;position:static;align-items:stretch}body.client nav details.kmore>summary{width:100%;height:100%}
+  body.client nav details.kmore .menu{top:auto;bottom:54px;left:auto;right:0;border-top:1px solid #3d4c47;border-bottom:0;border-radius:8px 8px 0 0}
+  body.client nav details.kmore .menu a{padding:12px 16px;font-size:14px}
+  body.client main{padding:10px 10px 68px}
+  body.client .kgrid{grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}body.client .ktile{padding:8px 10px}body.client .ktile .v{font-size:18px}
+  body.client .kcols{grid-template-columns:1fr;gap:8px;margin-bottom:8px}
+  body.client .khead{flex-wrap:wrap;gap:4px 10px}body.client .khead h2{flex:1 1 100%!important}
+  body.client .klead{font-size:14px;margin-bottom:8px}
+  body.client .klist td:nth-child(2),body.client .klist th:nth-child(2){display:none}
+  body.client #toast{bottom:64px}
+  body.client #k-q{flex:1 1 100%;width:100%!important;min-height:40px;font-size:16px;order:5}
+  body.client .bar:has(#k-q){flex-wrap:wrap}
+  /* tabuľky klienta ako karty: riadok je karta, v bunke je názov stĺpca (data-th z table()) a pod ním hodnota; bunka bez názvu (tlačidlá) ide na celú šírku */
+  body.client #main table{display:block;border:0;background:none;box-shadow:none;width:100%}
+  body.client #main table thead{display:none}
+  body.client #main table tbody{display:block}
+  body.client #main table tr{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;padding:10px 12px;margin:0 0 8px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+  body.client #main table td{display:block;padding:0;border:0;text-align:left;white-space:normal;min-width:0;max-width:none;width:auto!important;height:auto;overflow-wrap:anywhere;position:static}
+  body.client #main table td[data-th]::before{content:attr(data-th);display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);font-weight:400}
+  body.client #main table td:empty{display:none}
+  body.client #main table td.num{font-weight:600}
+  body.client #main table td:not([data-th]){grid-column:1/-1}
+  body.client #main table tr.sum{background:var(--acc2);border-color:#c5ddd5}
+  body.client #main table tr.grp{background:var(--head)}
+  body.client #main table td .tag{margin-left:0!important;margin-right:6px}
+  body.client #main table td button,body.client #main table td a[href]{margin:4px 6px 0 0;padding:6px 12px;display:inline-block}
+  body.client #main .bar{flex-wrap:wrap;gap:6px 10px}body.client #main .bar>h2{flex:1 1 100%!important;margin:0}
+  body.client #main .bar>span[style*="flex:1"],body.client #main .bar>.sp{display:none}
+  body.client #main button,body.client #main .bar>a[href]{min-height:36px}
+  body.client #main .card{padding:10px 12px}
+  body.client #main form.f label{width:100%!important;flex:1 1 100%}
+  body.client #main input[type=file]{max-width:100%}
+  body.client #main .klist table tr{padding:8px 0;margin:0;border:0;border-top:1px solid var(--line);border-radius:0}
+  body.client #main table td,body.client #main table tbody tr.kb:focus td{background:none;box-shadow:none}
+  body.client #main table tbody tr.kb:focus{outline:2px solid var(--acc);outline-offset:-1px}
+  body.client #main table td .tag{white-space:normal}
+  body.client #main table td input[type=checkbox]{width:22px;height:22px}
+  body.client #main table td input:not([type=checkbox]),body.client #main table td select{width:100%!important;border:1px solid var(--line2);border-radius:5px;padding:6px 8px;text-align:left!important;background:#fff}
+  body.client #main table td .link{display:inline-block;padding:4px 12px;font-size:18px}
+  body.client #main table td.lt:empty{display:block}
+  body.client #khk table,body.client #kj table{min-width:0}
+  body.client .bar.jbar{position:static;margin:0;padding:0 0 8px}
+  body.client .kup{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+  body.client .kup label.kbig{display:flex;align-items:center;justify-content:center;min-height:46px;border-radius:8px;background:var(--acc);color:#fff;font-weight:500;cursor:pointer;text-align:center;padding:4px 8px}
+  body.client .kup label.kbig.sec{background:#fff;color:var(--acc);border:1px solid #a9c2ba}
+  body.client .kup input,body.client #kfile{position:absolute;width:1px;height:1px;padding:0;border:0;opacity:0;overflow:hidden}
+}
