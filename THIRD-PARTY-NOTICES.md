@@ -17,7 +17,7 @@ Tlačivá a schémy patria svojim vydavateľom, licencia AGPL sa na ne nevzťahu
 
 ## PAY by square
 
-Platobný QR kód sa vytvára podľa špecifikácie PAY by square Slovenskej bankovej asociácie, ktorá jej bezplatné použitie dovoľuje ([podmienky](https://www.sbaonline.sk/wp-content/uploads/2020/03/podmienky-pouzitia-pay-by-square.pdf)). Program kód označuje neutrálne (QR kód na platbu) a logo asociácie neobsahuje. / The payment QR code follows the PAY by square specification of the Slovak Banking Association, which may be used free of charge. The program labels the code neutrally and does not contain the association's logo.
+Platobný QR kód sa vytvára podľa špecifikácie PAY by square Slovenskej bankovej asociácie, ktorá jej bezplatné použitie dovoľuje ([podmienky](https://www.sbaonline.sk/wp-content/uploads/2020/03/podmienky-pouzitia-pay-by-square.pdf)). Podmienky vyžadujú pri každom takom kóde logo PAY by square. Súbory `app/data/pay-by-square-print.svg` a `app/data/pay-by-square-screen.svg` sú nezmenené tvary z Logo manuálu 1.0.4; logo patrí asociácii, licencia AGPL sa naň nevzťahuje a jeho tvar, farby ani pomer strán sa nesmú meniť. / The payment QR code follows the PAY by square specification of the Slovak Banking Association, which may be used free of charge. The terms require the PAY by square logo at every such code. The two SVG files contain the unchanged shapes from the Logo manual 1.0.4; the logo belongs to the association, is not covered by the AGPL and must not be altered.
 
 ## Knižnice, ktoré sa sťahujú pri inštalácii / Libraries downloaded during installation
 

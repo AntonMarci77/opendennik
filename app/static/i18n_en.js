@@ -2299,5 +2299,6 @@ window.I18N_EN = {
 "Skontrolovať": "Check",
 "V roku vzniku sa ním začína prvé účtovné a zdaňovacie obdobie": "In the year of incorporation the first accounting and tax period starts on it",
 "Deň vzniku": "Date of incorporation",
-"R. priznania": "Return row"
+"R. priznania": "Return row",
+"QR kód PAY by square": "PAY by square QR code"
 };

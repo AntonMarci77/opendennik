@@ -9,6 +9,7 @@ import binascii
 import datetime as dt
 import json
 import lzma
+import re
 import struct
 from pathlib import Path
 
@@ -27,7 +28,7 @@ VAT_NOTES = {"VPDP": "prenesenie daňovej povinnosti", "VEUS": "prenesenie daňo
 
 
 # Anglická verzia faktúry: slovenský text tlače -> anglický. Čísla a dátumy ostávajú v slovenskom tvare.
-PDF_EN = {"QR kód na platbu": "Payment QR code", 
+PDF_EN = {
     "Faktúra": "Invoice", "Zálohová faktúra": "Advance invoice", "Faktúra k prijatej platbe": "Invoice for payment received", "Opravná faktúra": "Credit note",
     "{0} č. {1}": "{0} no. {1}", "DPH spolu v EUR": "Total VAT in EUR", "Kurz ECB z {0}": "ECB rate of {0}",
     "Daňový doklad k platbe prijatej pred dodaním, k zálohovej faktúre č. {0}. Neuhrádzajte, suma je zaplatená.":
@@ -383,19 +384,54 @@ def payment_qr(company: dict, doc: dict) -> str | None:
                          company["name"], f"{TITLES.get(doc['kind'], 'Doklad')} {doc.get('ext_number') or doc['number']}")
 
 
-def qr_svg(text: str) -> str:
+PAY_LOGO = {k: Path(__file__).parent / "data" / f"pay-by-square-{k}.svg" for k in ("print", "screen")}
+# Rozmery z Logo manuálu PAY by square 1.0.4: tlač odporúčaná veľkosť 37,254 x 43,657 mm s 36 mm na kód (strana 12), pokojná zóna 4 moduly.
+# Logo je povinné pri každom kóde (podmienky SBA, body 2.2.4 a 2.3); jeho tvar, farby ani pomer strán sa nesmú meniť.
+LOGO_W, LOGO_H, QR_MM, QUIET = 37.254, 43.657, 36.0, 4
+
+
+def _runs(text: str) -> tuple[int, list[tuple[int, int, int]]]:
+    """Počet modulov strany a súvislé úseky (stĺpec, riadok, dĺžka): kreslia sa naraz, aby medzi modulmi nevznikali vlasové medzery."""
     import segno
-    import io
-    buf = io.BytesIO()
-    segno.make(text, error="m", micro=False).save(buf, kind="svg", scale=4, border=2)
-    return buf.getvalue().decode("utf-8")
+    m, out = segno.make(text, error="m", micro=False).matrix, []
+    for r, row in enumerate(m):
+        c = 0
+        while c < len(row):
+            e = c
+            while e < len(row) and row[e]:
+                e += 1
+            if e > c:
+                out.append((c, r, e - c))
+            c = e + 1
+    return len(m), out
+
+
+def _draw_pay_qr(f, text: str, x: float, y: float) -> None:
+    """Platobný QR kód s logom PAY by square (rám s názvom) v odporúčanej veľkosti na tlač."""
+    n, runs = _runs(text)
+    size, off = QR_MM / (n + 2 * QUIET), (LOGO_W - QR_MM) / 2
+    f.image(str(PAY_LOGO["print"]), x=x, y=y, w=LOGO_W, h=LOGO_H)
+    f.set_fill_color(0)
+    for c, r, k in runs:
+        f.rect(x + off + (QUIET + c) * size, y + off + (QUIET + r) * size, k * size, size + 0.03, style="F")
+
+
+def qr_svg(text: str) -> str:
+    """Platobný QR kód na obrazovku: kód s pokojnou zónou a pod ním logo PAY by square vpravo (Logo manuál, strana 9)."""
+    n, runs = _runs(text)
+    side = n + 2 * QUIET
+    logo = PAY_LOGO["screen"].read_text(encoding="utf-8").strip()
+    vb = [float(v) for v in re.search(r'viewBox="([^"]+)"', logo)[1].split()]
+    h = round(side * vb[3] / vb[2], 4)
+    d = "".join(f"M{c + QUIET} {r + QUIET}h{k}v1h-{k}z" for c, r, k in runs)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {h}" width="{side * 4}" height="{round(h * 4, 2)}"><rect width="{side}" height="{h}" fill="#fff"/>'
+            + logo.replace("<svg ", f'<svg x="0" y="0" width="{side}" height="{h}" ', 1) + f'<path d="{d}" shape-rendering="crispEdges"/></svg>')
 
 
 # ---------------------------------------------------------------- PDF
 
 def pdf(company: dict, partner: dict, doc: dict, lang: str = "sk") -> bytes:
     """Faktúra v PDF; lang "en" dá anglické popisy (texty riadkov a poznámka ostávajú, ako boli zadané)."""
-    import segno
     from fpdf import FPDF
     L = (lambda s: PDF_EN.get(s, s)) if lang == "en" else (lambda s: s)
     inv = _inv(doc)
@@ -547,24 +583,8 @@ def pdf(company: dict, partner: dict, doc: dict, lang: str = "sk") -> bytes:
     code = payment_qr(company, doc)
     yq = y
     if code:
-        m = [row for row in segno.make(code, error="m", micro=False).matrix]
-        size = 36 / len(m)
-        f.set_fill_color(0)
-        for r, row in enumerate(m):         # súvislé úseky modulov jedným obdĺžnikom, aby medzi nimi nevznikali vlasové medzery
-            c = 0
-            while c < len(row):
-                if row[c]:
-                    e = c
-                    while e < len(row) and row[e]:
-                        e += 1
-                    f.rect(17 + c * size, y + 2 + r * size, (e - c) * size, size + 0.03, style="F")
-                    c = e
-                else:
-                    c += 1
-        f.set_xy(15, y + 40)
-        f.set_font("dv", "", 7)
-        f.cell(40, 4, L("QR kód na platbu"), align="C")
-        yq = y + 45
+        _draw_pay_qr(f, code, 15, y + 2)
+        yq = y + 46
     f.set_y(max(yr, yq) + 2)
     notes = list(dict.fromkeys(VAT_NOTES[l["vat_code"]] for l in inv["lines"] if l["vat_code"] in VAT_NOTES))
     if notes and kind == "FV":
@@ -720,7 +740,6 @@ def open_received(company_id: int, partner_id: int | None) -> list[dict]:
 def tax_payment_pdf(company: dict, title: str, payment: dict, summary: list[tuple[str, str]], note: str = "") -> bytes:
     """Jednostranové PDF pre klienta: komu, koľko a dokedy zaplatiť daň, s QR kódom PAY by square.
     payment: {prijemca, iban, vs, suma, splatnost}; summary: riadky rekapitulácie (popis, hodnota)."""
-    import segno
     from fpdf import FPDF
     num = lambda v: f"{v:,.2f}".replace(",", " ").replace(".", ",")
     f = FPDF(format="A4")
@@ -750,23 +769,7 @@ def tax_payment_pdf(company: dict, title: str, payment: dict, summary: list[tupl
         f.cell(92, 7, str(v), new_x="LMARGIN", new_y="NEXT")
     if valid:
         code = pay_by_square(payment["suma"], iban, exports.bic_of(iban) or "", payment["vs"], payment["splatnost"], payment["prijemca"], title)
-        m = segno.make(code, error="m", micro=False).matrix
-        size = 40 / len(m)
-        f.set_fill_color(0)
-        for r, row in enumerate(m):
-            c = 0
-            while c < len(row):
-                if row[c]:
-                    e = c
-                    while e < len(row) and row[e]:
-                        e += 1
-                    f.rect(17 + c * size, y + r * size, (e - c) * size, size + 0.03, style="F")
-                    c = e
-                else:
-                    c += 1
-        f.set_xy(15, y + 41)
-        f.set_font("dv", "", 7)
-        f.cell(44, 4, "QR kód na platbu", align="C")
+        _draw_pay_qr(f, code, 15, y)
     f.set_y(max(f.get_y(), y + 48) + 2)
     if not valid:
         line("QR kód chýba: v nastaveniach firmy nie je vyplnený osobný účet daňovníka (OÚD).", 8)

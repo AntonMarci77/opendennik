@@ -392,7 +392,15 @@ def test_issued_invoice_advance_invoice_qr_pdf_peppol():
     f = body[4:].decode().split("\t")
     assert struct.unpack("<I", body[:4])[0] == binascii.crc32(body[4:])
     assert f[3] == "850.65" and f[4] == "EUR" and f[5] == "20261224" and f[6] == d["vs"] and f[12] == company["iban"] and f[13] == "TATRSKBX"
-    assert 'xmlns="http://www.w3.org/2000/svg"' in C.get(U + f"/documents/{d['id']}/qr.svg").text
+    import io, re
+    import xml.etree.ElementTree as ET
+    from pypdf import PdfReader
+    # logo PAY by square je povinné pri každom kóde: na obrazovke nezmenené tvary zo súboru, v PDF farba a rozmery z logo manuálu
+    svg = C.get(U + f"/documents/{d['id']}/qr.svg").text
+    logo = [re.findall(r'<path fill="(#\w+)" d="([^"]+)"', invoicing.PAY_LOGO[k].read_text(encoding="utf-8")) for k in ("screen", "print")]
+    assert ET.fromstring(svg).tag == "{http://www.w3.org/2000/svg}svg" and all(f'fill="{c}" d="{p}"' in svg for c, p in logo[0]) and len(logo[0]) == 15 and len(logo[1]) == 17
+    content = PdfReader(io.BytesIO(C.get(U + f"/documents/{d['id']}/invoice.pdf").content)).pages[0].get_contents().get_data().decode("latin-1")
+    assert "0.4353 0.6431 0.8431 rg" in content and abs(invoicing.LOGO_H / invoicing.LOGO_W - 172.257813 / 146.992188) < 0.0001
     pdf = C.get(U + f"/documents/{d['id']}/invoice.pdf")
     assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-" and len(pdf.content) > 20000
     x = C.get(U + f"/documents/{d['id']}/peppol.xml").text
@@ -1376,7 +1384,6 @@ def test_language_versions():
     d = C.post(V + "/invoices", json={"kind": "FV", "partner_id": pid, "date_issue": "2031-02-01", "date_tax": "2031-02-01",
                                       "lines": [{"text": "Consulting", "qty": 2, "unit": "hod", "price": 100, "vat_code": "VEUS", "account": "602"}]}).json()
     en = PdfReader(io.BytesIO(C.get(V + f"/documents/{d['id']}/invoice.pdf?lang=en").content)).pages[0].extract_text()
-    assert "Payment QR code" in en and "by square" not in en
     sk = PdfReader(io.BytesIO(C.get(V + f"/documents/{d['id']}/invoice.pdf").content)).pages[0].extract_text()
     assert "Invoice no." in en and "Customer" in en and "Due date" in en and "Reverse charge (prenesenie daňovej povinnosti)" in en and "Odberateľ" not in en
     assert "Faktúra č." in sk and "Odberateľ" in sk and "Dátum splatnosti" in sk and "Reverse charge" not in sk
