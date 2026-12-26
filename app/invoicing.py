@@ -8,6 +8,7 @@ from __future__ import annotations
 import binascii
 import datetime as dt
 import json
+import logging
 import lzma
 import re
 import struct
@@ -388,6 +389,7 @@ PAY_LOGO = {k: Path(__file__).parent / "data" / f"pay-by-square-{k}.svg" for k i
 # Rozmery z Logo manuálu PAY by square 1.0.4: tlač odporúčaná veľkosť 37,254 x 43,657 mm s 36 mm na kód (strana 12), pokojná zóna 4 moduly.
 # Logo je povinné pri každom kóde (podmienky SBA, body 2.2.4 a 2.3); jeho tvar, farby ani pomer strán sa nesmú meniť.
 LOGO_W, LOGO_H, QR_MM, QUIET = 37.254, 43.657, 36.0, 4
+logging.getLogger("fpdf.svg").setLevel(logging.ERROR)      # súbor loga nesie údaj o pôvode (metadata), fpdf by pri každom PDF zapísal, že ho nepozná
 
 
 def _runs(text: str) -> tuple[int, list[tuple[int, int, int]]]:
