@@ -16,6 +16,8 @@ from .ledger import r2
 FIELDS = ("plate", "name", "vat_pct", "tax_pct", "nd_vat_tax", "fuel_account", "asset_id", "note",
           "dmv_cat", "dmv_first_reg", "dmv_fuel", "dmv_ccm", "dmv_kw", "dmv_weight", "dmv_axles", "dmv_body", "dmv_air", "dmv_from", "dmv_to",
           "dmv_pism", "dmv_exempt", "dmv_combined")
+# osobné auto z dokladu, ktoré v evidencii ešte nie je (cars.mark): odpočet DPH 50 % podľa § 85n; nedaňový podiel nákladov sa bez evidencie nenavrhuje
+UNLISTED = {"id": None, "vat_pct": 50, "tax_pct": 100, "nd_vat_tax": 1, "fuel_account": "501"}
 DMV_CATS = ("L1e", "L2e", "L3e", "L4e", "L5e", "L6e", "L7e", "M1", "M2", "M3", "N1", "N2", "N3", "O1", "O2", "O3", "O4")
 
 

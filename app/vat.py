@@ -535,14 +535,16 @@ def kv_additional(company_id: int, period: str) -> dict | None:
 
 def kv_xml(company: dict, data: dict, kind: str = "R", lines: list | None = None) -> str:
     """XML kontrolného výkazu. kind R riadny, O opravný (všetky správne údaje), D dodatočný: vtedy `lines` nesie len opravované
-    riadky s kódom opravy [element, atribúty, kód]."""
+    riadky s kódom opravy [element, atribúty, kód]. Schéma podľa zdaňovacieho obdobia, nie podľa dňa podania: KVDPH_2025 za obdobia
+    od 1. 1. 2025 (https://ekr.financnasprava.sk/Formulare/XSD/kv_dph_2025.xsd), KVDPH_2021 za staršie."""
     period = data["period"]
+    form = 2025 if int(period[:4]) >= 2025 else 2021
     per = (f"<Stvrtrok>{period[-1]}</Stvrtrok>" if "Q" in period else f"<Mesiac>{int(period[5:7])}</Mesiac>")
     rows = lines if lines is not None else [[t, a, None] for t, a in kv_lines(data)]
     lines = ["<" + t + "".join(f' {k}="{escape(str(v), {chr(34): "&quot;"})}"' for k, v in a.items()) + (f' KOpr="{c}"' if c else "") + " />" for t, a, c in rows]
     body = "\n".join("    " + x for x in lines)
     return f"""<?xml version="1.0" encoding="utf-8" standalone="yes"?>
-<KVDPH_2021 xmlns="https://ekr.financnasprava.sk/Formulare/XSD/kv_dph_2021.xsd">
+<KVDPH_{form} xmlns="https://ekr.financnasprava.sk/Formulare/XSD/kv_dph_{form}.xsd">
   <Identifikacia>
     <IcDphPlatitela>{escape(company.get('ic_dph') or '')}</IcDphPlatitela>
     <Druh>{kind}</Druh>
@@ -560,7 +562,7 @@ def kv_xml(company: dict, data: dict, kind: str = "R", lines: list | None = None
   <Transakcie>
 {body}
   </Transakcie>
-</KVDPH_2021>
+</KVDPH_{form}>
 """
 
 

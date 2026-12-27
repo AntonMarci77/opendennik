@@ -256,7 +256,7 @@ def relocate_files() -> int:
 
 # ---------------------------------------------------------------- export jednej firmy
 CHILDREN = {"asset_items": ("asset_id", "assets"), "schedule_items": ("schedule_id", "schedules")}
-SECRET = {"api_keys": None, "user_company": None, "saved_requests": None, "user_year": None, "activity": None, "odoo_links": ("api_key",), "ipostar_links": ("api_key",)}       # API kľúče sa neexportujú vôbec, z prepojenia na Odoo sa vynechá kľúč
+SECRET = {"api_keys": None, "user_company": None, "saved_requests": None, "user_year": None, "activity": None, "odoo_links": ("api_key",), "ipostar_links": ("api_key",), "billing_links": ("api_key",)}       # API kľúče sa neexportujú vôbec, z prepojenia na Odoo sa vynechá kľúč
 
 
 def delete_company(company: dict, by: str) -> dict:

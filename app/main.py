@@ -31,10 +31,11 @@ from fastapi.concurrency import run_in_threadpool
 from . import travel
 from . import periodic
 from . import ozn4311
-from . import ipostar, mailer
+from . import billing, ipostar, mailer
 from . import jobs, digest
 from . import mailbox, rules, fsiban, activity, offices
 from . import terms
+from . import cars, docview, suggest
 from . import ai, assets, auth, backup, bank, chart, checks, client as clientview, client_report, db, dividends, dmv, efiling, engine, intake, notes as notesmod, reader, fx, taxpay, exports, forms_pdf, imports, invoicing, ledger, odoo, opening, payroll, peppol, refund, registers, reports_pdf, schedules, seed, statements, taxacct, vat, vehicles
 
 STATIC = Path(__file__).parent / "static"
@@ -119,7 +120,7 @@ STARTED = dt.datetime.now().isoformat(timespec="seconds")
 # Dokumentácia API je vlastná stránka bez cudzieho kódu (docs_page). Swagger z CDN by bežal na adrese programu s právami prihláseného správcu
 # (v režime jedného používateľa s právom na všetko), preto sa načíta len na výslovné želanie: DENNIK_DOCS=swagger.
 _SWAGGER = os.environ.get("DENNIK_DOCS", "").strip().lower() == "swagger"
-app = FastAPI(title="OpenDenník - účtovný systém", version="0.1.0", lifespan=_lifespan, docs_url="/docs" if _SWAGGER else None, redoc_url=None,
+app = FastAPI(title="OpenDenník - účtovný systém", version="0.2.0", lifespan=_lifespan, docs_url="/docs" if _SWAGGER else None, redoc_url=None,
               description="Denník ako jadro; DPH, KV, SV, OSS, hlavná kniha, závierka, DPPO, zmluvy s kalendárom, Peppol.")
 
 
@@ -361,8 +362,8 @@ async def _answer(request: Request, key: str, resp):
 # zápisov. Čítajú cez vlastné spojenie posledný potvrdený stav a zapisujú len v krátkych blokoch db.writing(). Najviac osem naraz, aby visiaca
 # služba nezabrala všetky pracovné vlákna.
 FREE = [(m, re.compile("/api/v1" + p)) for m, p in (
-    ("POST", r"/c/\d+/partners/\d+/vies"), ("POST", r"/mail/test"), ("POST", r"/ai/test"), ("POST", r"/c/\d+/documents/\d+/read"), ("PUT", r"/c/\d+/ipostar"),
-    ("POST", r"/c/\d+/ipostar/take/[^/]+"), ("POST", r"/c/\d+/documents/\d+/ipostar(/status)?"), ("PUT", r"/c/\d+/odoo"), ("POST", r"/c/\d+/odoo/pull"), ("POST", r"/backups"),
+    ("POST", r"/c/\d+/partners/\d+/vies"), ("POST", r"/mail/test"), ("POST", r"/ai/test"), ("POST", r"/c/\d+/documents/\d+/read"), ("POST", r"/c/\d+/documents/\d+/propose"), ("PUT", r"/c/\d+/ipostar"),
+    ("POST", r"/c/\d+/ipostar/take/[^/]+"), ("POST", r"/c/\d+/documents/\d+/ipostar(/status)?"), ("PUT", r"/c/\d+/odoo"), ("POST", r"/c/\d+/odoo/pull"), ("PUT", r"/c/\d+/billing/\w+"), ("POST", r"/c/\d+/billing/\w+/pull"), ("POST", r"/backups"),
     ("POST", r"/jobs/run"), ("POST", r"/mailbox/fetch"), ("POST", r"/mailbox/clean"), ("POST", r"/fs-iban/update"),
     ("POST", r"/c/\d+/client-report/send"))]         # spustenie nočných úloh samo nič nezapisuje; pod zámkom by úloha na pozadí čakala na koniec vlastnej požiadavky
 _free_slots = asyncio.Semaphore(8)
@@ -1315,6 +1316,7 @@ def vehicle_update(cid: int, vid: int, data: dict = Body(...), c: dict = Depends
 @app.delete(P + "/c/{cid}/vehicles/{vid}", tags=["majetok"])
 def vehicle_delete(cid: int, vid: int, c: dict = Depends(company), a: Actor = Depends(full)):
     vehicles.delete(cid, vid)
+    db.run("DELETE FROM doc_links WHERE company_id=? AND obj='vehicle' AND obj_id=?", (cid, vid))
     return {"ok": True}
 
 
@@ -1892,6 +1894,7 @@ def _saved(cid: int, key: str, sha: str, obj_id: int) -> None:
 def entry_create(cid: int, e: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(actor)):
     """Jeden riadok denníka. Bez doc_id sa priradí k dokladu podľa doc_number, inak vznikne interný doklad.
     Dátum ďalej ako rok od účtovného roka firmy treba potvrdiť (other_year: true). req_id = náhodný kľúč pokusu, opakovanie vráti prvý riadok."""
+    with_vat, tax = bool(e.pop("with_vat", None)), e.pop("vat_amount", None)
     key, sha, old = _seen(cid, e, "entries")
     if old:
         return next(r for r in ledger.journal(cid, {"doc_id": db.one("SELECT doc_id FROM entries WHERE id=?", (old,))["doc_id"]}) if r["id"] == old)
@@ -1939,12 +1942,37 @@ def entry_create(cid: int, e: dict = Body(...), c: dict = Depends(company), a: A
         db.rollback()
         return {"needs_confirm": ask}
     extra = vehicles.journal_rows(c, e)         # riadok s vozidlom: doplní PP a doúčtuje odpočítanú a neodpočítanú DPH
+    if with_vat and not extra:
+        extra = _vat_row(cid, c, e, tax)
     eid = ledger.add_entry(cid, e, a.name)
+    if host.get("status") == "inbox":           # doklad zo schránky s ručným riadkom je návrh, ktorý čaká na schválenie
+        db.run("UPDATE documents SET status='proposed' WHERE id=?", (e["doc_id"],))
     for x in extra:
         ledger.add_entry(cid, x, a.name)
     db.commit()
     _saved(cid, key, sha, eid)
     return next(r for r in ledger.journal(cid, {"doc_id": e["doc_id"]}) if r["id"] == eid)
+
+
+def _vat_row(cid: int, c: dict, e: dict, tax=None) -> list[dict]:
+    """Riadok dane k ručne zapísanému základu faktúry (with_vat): prijatá náklad / 321, vystavená 311 / výnos, s kódom DPH so sadzbou.
+    Daň počíta to isté miesto ako návrh predkontácie (ledger.build_invoice_entries); vat_amount = daň ako rozdiel sumy s daňou a základu, od výpočtu
+    zo základu sa smie líšiť len o zaokrúhlenie. Iný tvar riadka ostáva bez doplnenia."""
+    doc = db.one("SELECT * FROM documents WHERE id=? AND company_id=?", (e["doc_id"], cid))
+    code = ledger.vat_code(e.get("vat_code")) if e.get("vat_code") else None
+    md, d = str(e.get("md") or ""), str(e.get("d") or "")
+    if not doc or not code or not code["rate"] or code["side"] not in ("in", "out", "rc") or doc["kind"] not in ("FP", "FV") or not c.get("vat_payer") or e.get("currency"):
+        return []
+    if tax not in (None, ""):
+        tax = ledger.r2(ledger.to_num(tax))
+        if abs(tax - ledger.r2(ledger.to_num(e.get("amount")) * code["rate"] / 100)) > 0.011:
+            raise HTTPException(400, "Suma DPH nezodpovedá základu a sadzbe")
+    counter = "321" if doc["kind"] == "FP" else "311"
+    acct, own = (md, d) if doc["kind"] == "FP" else (d, md)
+    if not own.startswith(counter) or acct.startswith("343"):
+        return []
+    rows = ledger.build_invoice_entries(c, {**doc, "partner_id": e.get("partner_id") or doc["partner_id"]}, [{"account": acct, "base": e.get("amount"), "vat_code": code["code"], "rate": code["rate"], "text": e.get("text"), "vat": tax}])
+    return [{**r, "doc_id": e["doc_id"], "date": e["date"], "status": e["status"], "ref": e.get("ref") or r.get("ref")} for r in rows if r.get("vat_part") == "D"]
 
 
 @app.patch(P + "/c/{cid}/entries/{eid}", tags=["denník"])
@@ -1995,7 +2023,7 @@ def entry_delete(cid: int, eid: int, c: dict = Depends(company), a: Actor = Depe
     if before["doc_id"] and not db.one("SELECT 1 AS x FROM entries WHERE doc_id=? LIMIT 1", (before["doc_id"],)):
         # posledný riadok dokladu: prázdny doklad neostane medzi zaúčtovanými - vráti sa medzi doklady na spracovanie,
         # kde ho účtovník zmaže alebo mu doplní riadky
-        db.run("UPDATE documents SET status='inbox', posted_by=NULL, posted_at=NULL WHERE id=? AND company_id=? AND status='posted'", (before["doc_id"], cid))
+        db.run("UPDATE documents SET status='inbox', posted_by=NULL, posted_at=NULL WHERE id=? AND company_id=? AND (status='posted' OR status='proposed' AND kind IN ('FP', 'PD', 'ID'))", (before["doc_id"], cid))
     db.audit(a.name, cid, "delete", "entry", eid, before)
     db.commit()
     return {"ok": True}
@@ -2051,7 +2079,7 @@ def documents(cid: int, response: Response, status: str | None = None, kind: str
     return [_client_doc(d, a) for d in rows]
 
 
-CLIENT_HIDDEN = ("prior", "ai_note", "ai_conf", "entries", "bank", "advances", "created_by", "posted_by", "source", "file_path")
+CLIENT_HIDDEN = ("prior", "suggest", "suggest_lost", "car", "ai_note", "ai_conf", "entries", "bank", "advances", "created_by", "posted_by", "source", "file_path")
 
 
 def _client_doc(d: dict, a: Actor) -> dict:
@@ -2098,6 +2126,9 @@ def _doc(cid: int, did: int) -> dict:
     if d["kind"] in invoicing.TITLES:
         d["to_pay"] = invoicing.amount_due(d)
     d["links"] = _links_of_doc(cid, did)
+    d["suggest"] = suggest.of(cid, d)
+    d["car"] = cars.state(cid, d)
+    d["suggest_lost"] = suggest.trace(d["meta"] or {}) if d["status"] not in ("posted", "settled") else []
     d["prior"] = _prior(cid, d)
     if d["kind"] == "ZP":
         d["paid"] = invoicing.received_paid(cid, d["vs"], d["partner_id"])
@@ -2112,8 +2143,8 @@ def document(cid: int, did: int, c: dict = Depends(company), a: Actor = Depends(
     return _client_doc(_doc(cid, did), a) if a.role == "client" else _doc(cid, did)
 
 
-@app.get(P + "/c/{cid}/documents/{did}/file", tags=["doklady"])
-def document_file(cid: int, did: int, c: dict = Depends(company)):
+def _file_of(cid: int, did: int) -> tuple[dict, Path]:
+    """Doklad a cesta k jeho prílohe v priečinku príloh; 404, keď ju nemá."""
     d = _doc(cid, did)
 
     def there(path: str) -> bool:
@@ -2125,16 +2156,64 @@ def document_file(cid: int, did: int, c: dict = Depends(company)):
         d["file_path"] = str(db.FILES_DIR.joinpath(*[x for x in re.split(r"[\\/]", d["file_path"]) if x][-2:]))
     if not d["file_path"] or not there(d["file_path"]):
         raise HTTPException(404, "Doklad nemá prílohu")
-    # príloha je cudzí súbor: v okne prehliadača sa smie otvoriť len PDF a obrázok; HTML, SVG a XML by bežali ako stránka programu
-    mime = (d["file_mime"] or "application/octet-stream").split(";")[0].strip().lower()
-    inline = mime in ("application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif", "text/plain")
     try:                                # súbor mimo priečinka príloh sa nevydá (cesta v riadku dokladu nie je dôvera)
         Path(d["file_path"]).resolve().relative_to(db.FILES_DIR.resolve())
     except ValueError:
         raise HTTPException(404, "Doklad nemá prílohu")
+    return d, Path(d["file_path"])
+
+
+FILE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:"
+
+
+@app.get(P + "/c/{cid}/documents/{did}/view", tags=["doklady"])
+def document_view(cid: int, did: int, source: int = 0, c: dict = Depends(company)):
+    """Čitateľná podoba prílohy, ktorú prehliadač sám nezobrazí: elektronická faktúra (XML), bankový výpis camt.053, Word a Excel.
+    source=1 vráti zdrojový text XML. Doklad bez prílohy má kind none."""
+    try:
+        d, path = _file_of(cid, did)
+    except HTTPException as e:
+        if e.detail != "Doklad nemá prílohu":
+            raise
+        return {"kind": "none"}
+    data = path.read_bytes()
+    if source:
+        return {"kind": "text", "text": docview.source(data) if docview.is_xml(data) else "", "why": None}
+    return docview.view(data, d["file_name"] or path.name, d["file_mime"])
+
+
+@app.get(P + "/c/{cid}/documents/{did}/attachment/{n}", tags=["doklady"])
+def document_attachment(cid: int, did: int, n: int, c: dict = Depends(company)):
+    """Súbor vložený do elektronickej faktúry (n od nuly, poradie z view.files), najčastejšie PDF od dodávateľa."""
+    _, path = _file_of(cid, did)
+    data = path.read_bytes()
+    files = docview.embedded(data) if peppol.is_ubl(data) else []
+    if not 0 <= n < len(files):
+        raise HTTPException(404, "Príloha vo faktúre nie je")
+    x = files[n]
+    return Response(x["data"], media_type=x["mime"], headers={"Content-Disposition": _disposition(x["name"], "inline" if x["mime"] in docview.INLINE else "attachment"),
+                                                              "X-Content-Type-Options": "nosniff", "Content-Security-Policy": FILE_CSP})
+
+
+@app.get(P + "/c/{cid}/documents/{did}/file", tags=["doklady"])
+def document_file(cid: int, did: int, jpeg: int = 0, c: dict = Depends(company)):
+    """Príloha dokladu. jpeg=1 vráti fotku HEIC alebo TIFF ako JPEG, lebo prehliadač tieto formáty nezobrazí."""
+    d, path = _file_of(cid, did)
+    if jpeg:
+        try:
+            data = path.read_bytes()
+            return Response(reader.image_jpeg(data, reader.sniff(data, d["file_name"] or "") == "heic"), media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": FILE_CSP})
+        except reader.ReadError as e:
+            raise HTTPException(400, str(e))
+    # príloha je cudzí súbor: v okne prehliadača sa smie otvoriť len PDF a obrázok; HTML, SVG a XML by bežali ako stránka programu
+    mime = (d["file_mime"] or "application/octet-stream").split(";")[0].strip().lower()
+    if mime == "application/octet-stream":          # názov bez prípony (príloha z pošty): PDF a obrázok sa poznajú podľa obsahu
+        with path.open("rb") as f:
+            mime = docview.mime_of(f.read(16)) or mime
+    inline = mime in ("application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif", "text/plain")
     return FileResponse(d["file_path"], media_type=mime if inline else "application/octet-stream",
                         headers={"Content-Disposition": _disposition(d["file_name"] or "doklad", "inline" if inline else "attachment"),
-                                 "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:"})
+                                 "X-Content-Type-Options": "nosniff", "Content-Security-Policy": FILE_CSP})
 
 
 @app.post(P + "/c/{cid}/documents", tags=["doklady"])
@@ -2559,22 +2638,132 @@ def document_copy(cid: int, did: int, c: dict = Depends(company), a: Actor = Dep
     return _doc(cid, ledger.copy_document(cid, did, a.name))
 
 
-@app.post(P + "/c/{cid}/documents/{did}/propose", tags=["doklady"])
-def document_propose(cid: int, did: int, c: dict = Depends(company), a: Actor = Depends(actor)):
-    """Navrhne predkontáciu (história partnera, pravidlá, voliteľne model) a uloží ju ako návrh."""
+def _to_propose(cid: int, did: int) -> dict:
     doc = db.one("SELECT * FROM documents WHERE id=? AND company_id=?", (did, cid))
     if not doc or doc["status"] == "posted":
         raise HTTPException(400, "Doklad neexistuje alebo je už zaúčtovaný")
     if doc["status"] == "settled":
         raise HTTPException(400, "Doklad je vybavený bez účtovania - najprv ho vráť na spracovanie")
     _sent_guard(cid, did)
-    pr = ai.propose(cid, doc)
+    return doc
+
+
+def _rows_print(did: int) -> list[tuple]:
+    """Riadky dokladu tak, ako ich číta účtovník: podľa nich sa pozná, či nový návrh niečo zmenil."""
+    return [tuple(r.values()) for r in db.q("SELECT md, d, amount, coalesce(vat_code, '') v, coalesce(text, '') t, coalesce(pp, 0) pp, coalesce(center_id, 0) c FROM entries WHERE doc_id=? ORDER BY id", (did,))]
+
+
+@app.post(P + "/c/{cid}/documents/{did}/propose", tags=["doklady"])
+def document_propose_again(cid: int, did: int, c: dict = Depends(company), a: Actor = Depends(actor)):
+    """Navrhne predkontáciu (história partnera, pravidlá, voliteľne model) a uloží ju ako návrh; doterajšie riadky návrhu nahradí.
+    Keď doklad riadky už má a firma má model povolený, opýta sa modelu vždy - účtovník chce iný návrh. Volanie modelu nedrží zámok zápisov.
+    proposal v odpovedi hovorí, čo sa stalo: same = riadky vyšli rovnaké, before a after = počet riadkov, engine = kto navrhol."""
+    _unposted_only(a, cid, doc_id=did)
+    doc = _to_propose(cid, did)
+    log: list = []
+    pr = ai.propose(cid, doc, log=log, ask=bool(_rows_print(did)))
+    with db.writing():
+        engine.write_log(log, did)
+    with db.writing():
+        now = _to_propose(cid, did)
+        if (now["ver"] or 0) != (doc["ver"] or 0):          # kým model odpovedal, doklad niekto zmenil: jeho zmena sa neprepíše
+            raise HTTPException(409, "Doklad sa medzitým zmenil, návrh sa nezapísal - otvor ho znova a návrh zopakuj")
+        before = _rows_print(did)
+        _write_proposal(cid, c, now, pr)
+        after = _rows_print(did)
+        out = {**_doc(cid, did), "proposal": {"same": before == after, "before": len(before), "after": len(after), "engine": pr["engine"]}}
+    return out
+
+
+def document_propose(cid: int, did: int, c: dict, a: Actor) -> dict:
+    """Návrh pri prevzatí elektronickej faktúry (_ubl_document): v transakcii toho, kto doklad zakladá."""
+    doc = _to_propose(cid, did)
+    _write_proposal(cid, c, doc, ai.propose(cid, doc))
+    db.commit()
+    return _doc(cid, did)
+
+
+def _write_proposal(cid: int, c: dict, doc: dict, pr: dict) -> None:
+    did = doc["id"]
     entries = ledger.build_invoice_entries(c, doc, pr["lines"])
     if not entries:     # doklad bez sumy (napr. zadaný ručne v denníku): návrh by zmazal jeho riadky a nič nedal namiesto nich
         raise HTTPException(400, "Doklad nemá sumu, z ktorej by sa dala navrhnúť predkontácia - riadky ostali bez zmeny")
     ledger.post_document(cid, did, entries, "draft", "ai")
-    db.run("UPDATE documents SET ai_note=?, ai_conf=? WHERE id=?", (f"[{pr['engine']}] {pr['note']}", pr["confidence"], did))
+    # upozornenia z čítania dokladu a z elektronickej faktúry (preddavok, zľava, duplicita) platia ďalej, nový návrh ich nesmie zahodiť
+    meta = json.loads(doc["meta"]) if doc.get("meta") else {}
+    flags = [*((meta.get("read") or {}).get("flags") or []), *(meta.get("flags") or [])]
+    note = f"[{pr['engine']}] {pr['note']}" + ("; " if " | POZOR: " in pr["note"] else " | POZOR: " if flags else "") + "; ".join(flags) if flags else f"[{pr['engine']}] {pr['note']}"
+    db.run("UPDATE documents SET ai_note=?, ai_conf=? WHERE id=?", (note, min(pr["confidence"], 0.5) if meta.get("flags") else pr["confidence"], did))
     db.audit("ai", cid, "propose", "document", did, pr)
+
+
+ROW_FIELDS = ("date", "text", "md", "d", "amount", "partner_id", "center_id", "project_id", "vat_code", "vat_part", "vat_period", "vat_country", "vat_rate", "vat_base",
+              "pp", "op", "dppo_note", "dppo_row", "ref", "ref_d", "vehicle_id", "currency", "fc_amount", "fx_rate")
+
+
+@app.put(P + "/c/{cid}/documents/{did}/entries", tags=["doklady"])
+def document_rows(cid: int, did: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(actor)):
+    """Nastaví riadky nezaúčtovaného dokladu na zoznam entries (prázdny = vymaže celý návrh, doklad sa vráti medzi doklady na spracovanie).
+    Obrazovka tak maže návrh naraz a vracia zmazané riadky späť."""
+    rows = data.get("entries")
+    if not isinstance(rows, list) or len(rows) > 2000:
+        raise HTTPException(400, "entries je zoznam riadkov dokladu")
+    _unposted_only(a, cid, doc_id=did)
+    d = _doc(cid, did)
+    if d["status"] not in ("inbox", "proposed"):
+        raise HTTPException(400, "Riadky sa takto menia len pri nezaúčtovanom doklade")
+    _system_doc(d, rows=True)
+    _sent_guard(cid, did)
+    if not rows and d["kind"] in invoicing.TITLES and (d["meta"] or {}).get("invoice"):
+        raise HTTPException(400, "Riadky faktúry vystavenej v programe vznikajú z formulára faktúry - uprav faktúru, alebo ju zmaž")
+    if db.one("SELECT 1 AS x FROM asset_items WHERE doc_id=? LIMIT 1", (did,)):
+        raise HTTPException(400, "Riadky dokladu odpisov sa nemenia ručne - sumy sú z karty majetku")
+    new = []
+    for r in rows:
+        if not isinstance(r, dict) or r.get("fx_of"):       # kurzový rozdiel si program doúčtuje sám
+            continue
+        e = {k: r[k] for k in ROW_FIELDS if r.get(k) not in (None, "")}
+        _owned(cid, e)
+        if e.get("currency") and e.get("fc_amount"):
+            e.pop("amount", None)
+        _before_books(cid, e.get("date"), did)
+        new.append(e)
+    before = [{k: e.get(k) for k in ("text", "md", "d", "amount", "vat_code")} for e in d["entries"]]
+    db.run("UPDATE schedule_items SET paid_entry_id=NULL WHERE paid_entry_id IN (SELECT id FROM entries WHERE doc_id=? AND company_id=?)", (did, cid))
+    ledger.post_document(cid, did, new, "draft", a.name)
+    if not new:
+        db.run("UPDATE documents SET status='inbox' WHERE id=? AND company_id=?", (did, cid))
+    db.audit(a.name, cid, "rows", "document", did, {"number": d["number"], "before": before, "after": len(new)})
+    db.commit()
+    return _doc(cid, did)
+
+
+@app.post(P + "/c/{cid}/documents/{did}/vehicle-rows", tags=["doklady"])
+def document_vehicle_rows(cid: int, did: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(actor)):
+    """Prepočíta riadky nezaúčtovaného dokladu podľa režimu vozidla z evidencie (vehicle_id): odpočítaná a neodpočítaná DPH, nedaňová časť.
+    Ponúka to pole car.recalc dokladu; program to sám nikdy neurobí."""
+    _unposted_only(a, cid, doc_id=did)
+    d = db.one("SELECT * FROM documents WHERE id=? AND company_id=?", (did, cid))
+    if not d or d["status"] not in ("inbox", "proposed"):
+        raise HTTPException(400, "Riadky sa takto menia len pri nezaúčtovanom doklade")
+    _system_doc(d, rows=True)
+    _owned(cid, {"vehicle_id": data.get("vehicle_id")})
+    if not data.get("vehicle_id"):
+        raise HTTPException(400, "Chýba vozidlo")
+    before = _rows_print(did)
+    ledger.post_document(cid, did, cars.rows_for(cid, d, int(data["vehicle_id"])), "draft", a.name)
+    db.audit(a.name, cid, "rows", "document", did, {"number": d["number"], "vehicle_id": int(data["vehicle_id"]), "before": before, "after": _rows_print(did)})
+    db.commit()
+    return _doc(cid, did)
+
+
+@app.post(P + "/c/{cid}/documents/{did}/suggest", tags=["doklady"])
+def document_suggest(cid: int, did: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(actor)):
+    """Účtovník odmietol návrh do evidencie (obj: asset, vehicle, schedule); off=false ho vráti."""
+    _staff(a)
+    _doc(cid, did)
+    suggest.dismiss(cid, did, str(data.get("obj") or ""), bool(data.get("off", True)))
+    db.audit(a.name, cid, "suggest", "document", did, {"obj": data.get("obj"), "off": bool(data.get("off", True))})
     db.commit()
     return _doc(cid, did)
 
@@ -2595,7 +2784,7 @@ def document_post(cid: int, did: int, data: dict = Body(default={}), c: dict = D
             return _doc(cid, did)
         when = (doc.get("posted_at") or "")[:16]
         raise HTTPException(409, f"Doklad {doc.get('number') or did} už zaúčtoval(a) {doc.get('posted_by') or 'niekto iný'} ({when} UTC) - nič sa nezmenilo")
-    ask = None if data.get("force") else "\n".join(x for x in (_total_question(doc, db.q("SELECT * FROM entries WHERE doc_id=?", (did,))), _prior_question(cid, doc)) if x)
+    ask = None if data.get("force") else "\n".join(x for x in (_total_question(doc, db.q("SELECT * FROM entries WHERE doc_id=?", (did,))), _prior_question(cid, doc), _car_question(cid, doc)) if x)
     if ask:
         return {"needs_confirm": ask}
     ledger.post_document(cid, did, None, "posted", a.name)
@@ -2627,9 +2816,14 @@ def _prior_question(cid: int, d: dict) -> str | None:
             "Dátum účtovania a obdobie DPH zmeníš v hlavičke dokladu. Zaúčtovať takto?")
 
 
+def _car_question(cid: int, d: dict) -> str | None:
+    warn = cars.state(cid, d)["warn"]
+    return f"Doklad {d['number']}: {warn}. Zaúčtovať napriek tomu?" if warn else None
+
+
 def _total_question(d: dict, rows: list[dict]) -> str | None:
     gap = ledger.total_gap(d, rows)
-    return None if gap is None else (f"Doklad {d['number']}: suma v hlavičke je {d['total']:.2f}, riadky dávajú {gap:.2f}. Skontroluj riadky a DPH. Zaúčtovať napriek tomu?")
+    return None if gap is None else (f"Doklad {d['number']}: suma v hlavičke je {cars._money(d['total'])}, riadky dávajú {cars._money(gap)}. Skontroluj riadky a DPH. Zaúčtovať napriek tomu?")
 
 
 def _partner_or_refuse(cid: int, did: int, rows: list[dict] | None = None, form: bool = False) -> None:
@@ -2673,7 +2867,7 @@ def trip_pdf(cid: int, tid: int, c: dict = Depends(company)):
 
 
 # ------------------------------------------------------------------ doklady pri karte majetku a pri zmluve
-LINK_OBJ = {"asset": ("assets", "inv_no || ' ' || name"), "schedule": ("schedules", "name")}
+LINK_OBJ = {"asset": ("assets", "inv_no || ' ' || name"), "schedule": ("schedules", "name"), "vehicle": ("vehicles", "plate || coalesce(' ' || nullif(name, ''), '')")}
 
 
 def _links_of_doc(cid: int, did: int) -> list[dict]:
@@ -2699,7 +2893,7 @@ def link_create(cid: int, data: dict = Body(...), c: dict = Depends(company), a:
     _staff(a)
     obj = data.get("obj")
     if obj not in LINK_OBJ or not db.one(f"SELECT 1 FROM {LINK_OBJ[obj][0]} WHERE id=? AND company_id=?", (data.get("obj_id"), cid)):
-        raise HTTPException(400, "Doklad sa pripája ku karte majetku alebo k zmluve tejto firmy")
+        raise HTTPException(400, "Doklad sa pripája ku karte majetku, k vozidlu alebo k zmluve tejto firmy")
     d = db.one("SELECT id FROM documents WHERE company_id=? AND (id=? OR number=?)", (cid, data.get("doc_id"), str(data.get("number") or "").strip()))
     if not d:
         raise HTTPException(400, "Doklad s týmto číslom vo firme nie je")
@@ -2899,11 +3093,14 @@ def _ubl_duplicate(cid: int, c: dict, data: bytes, received: bool = False) -> di
                   (cid, "FV" if issued else "FP", pid, inv["number"]))
 
 
-def _ubl_document(cid: int, c: dict, a: Actor, data: bytes, base: dict, received: bool = False) -> dict:
+def _ubl_document(cid: int, c: dict, a: Actor, data: bytes, base: dict, received: bool = False, inv: dict | None = None, issued: bool | None = None) -> dict:
     """Faktúra alebo dobropis v UBL (Peppol): založí partnera a doklad v schránke a navrhne predkontáciu.
     received=True je doklad doručený zo siete (vždy prijatá faktúra), inak sa smer určí podľa IČ DPH dodávateľa."""
-    inv = peppol.parse(data)
-    issued, other = _ubl_side(c, inv, received)
+    if inv is None:
+        inv = peppol.parse(data)
+        issued, other = _ubl_side(c, inv, received)
+    else:                               # údaje z fakturačného programu klienta (billing.py) majú ten istý tvar a smer je známy
+        other = {**(inv["customer"] if issued else inv["supplier"]), "iban": None if issued else inv.get("iban")}
     pid = ledger.get_or_create_partner(cid, other)
     if inv.get("billing_ref") and (inv["type"] == "credit_note" or inv["type_code"] in ("381", "384") or (inv["total"] or 0) < 0):
         inv["corrects"] = {"number": inv["billing_ref"]}       # opravná faktúra: KV oddiel C a párovanie s pôvodnou faktúrou
@@ -2915,7 +3112,7 @@ def _ubl_document(cid: int, c: dict, a: Actor, data: bytes, base: dict, received
                                        "source": "peppol", "status": "inbox", "meta": {**inv, "external": True} if issued else inv}, a.name)
     db.commit()
     out = document_propose(cid, did, c, a)
-    flags = []
+    flags = list(inv.pop("source_flags", None) or [])
     if abs(inv.get("doc_allowance") or 0) >= 0.005:
         flags.append(f"faktúra má zľavu alebo prirážku na úrovni dokladu ({inv['doc_allowance']:.2f}), návrh je z riadkov bez nej")
     if abs(inv.get("prepaid") or 0) >= 0.005:
@@ -2925,7 +3122,7 @@ def _ubl_document(cid: int, c: dict, a: Actor, data: bytes, base: dict, received
     if flags:               # návrh nesedí so sumou na úhradu: nesmie prejsť hromadným schválením bez pozretia
         inv["flags"] = flags
         db.run("UPDATE documents SET meta=?, ai_conf=min(coalesce(ai_conf, 0.5), 0.5), ai_note=coalesce(ai_note || ' | ', '') || ? WHERE id=?",       # oddeľovač, podľa ktorého náhľad ukáže upozornenie vo vlastnom rámčeku
-               (json.dumps(inv, ensure_ascii=False), "POZOR: " + "; ".join(flags), did))
+               (json.dumps({**inv, "external": True} if issued else inv, ensure_ascii=False), "POZOR: " + "; ".join(flags), did))
         db.commit()
         out = _doc(cid, did)
     return out
@@ -3463,6 +3660,111 @@ def odoo_pull(cid: int, c: dict = Depends(company), a: Actor = Depends(actor)):
         db.audit(a.name, cid, "pull", "odoo_link", cid, {"imported": len(imported), "in_odoo": len(moves)})
     return {"in_odoo": len(moves), "already": len(moves) - len(new), "imported": imported, "no_xml": no_xml, "duplicate": duplicate,
             "peppol_state": state, "peppol_state_text": odoo.STATES.get(state or "", state), "can_receive": state == "receiver"}
+
+
+# ------------------------------------------------------------------ fakturačné programy klientov: SuperFaktúra, KROS Fakturácia, Doklado
+def _billing_error(e: Exception):
+    raise HTTPException(502 if isinstance(e, billing.BillingError) and (e.status is None or e.status >= 500) else 400, str(e))
+
+
+@app.get(P + "/c/{cid}/billing", tags=["integrácie"])
+def billing_get(cid: int, c: dict = Depends(company)):
+    """Stav prepojení na SuperFaktúru, KROS Fakturáciu a Doklado. Kľúče sa nevracajú."""
+    return billing.public(cid)
+
+
+@app.put(P + "/c/{cid}/billing/{provider}", tags=["integrácie"])
+def billing_put(cid: int, provider: str, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(full)):
+    """Overí a uloží prihlasovacie údaje: login (e-mail, len SuperFaktúra), api_key (prázdny = ostáva), remote_company (company_id
+    SuperFaktúry), received (preberať aj prijaté doklady). Účet, ktorý patrí inej firme, sa neuloží."""
+    try:
+        r = billing.save(c, provider, data)
+    except (billing.BillingError, ValueError) as e:
+        _billing_error(e)
+    with db.writing():
+        db.audit(a.name, cid, "update", "billing_link", cid, {"provider": provider, "account": r.get("account"), "received": r.get("received")})
+    return r
+
+
+@app.delete(P + "/c/{cid}/billing/{provider}", tags=["integrácie"])
+def billing_delete(cid: int, provider: str, c: dict = Depends(company), a: Actor = Depends(full)):
+    db.run("DELETE FROM billing_links WHERE company_id=? AND provider=?", (cid, provider))
+    db.audit(a.name, cid, "delete", "billing_link", cid, {"provider": provider})
+    db.commit()
+    return {"ok": True}
+
+
+@app.post(P + "/c/{cid}/billing/{provider}/pull", tags=["integrácie"])
+def billing_pull(cid: int, provider: str, data: dict = Body(default={}), c: dict = Depends(company), a: Actor = Depends(actor)):
+    """Prevezme nové faktúry z fakturačného programu klienta do schránky s návrhom predkontácie; nič neschvaľuje. since = od ktorého dňa
+    pri prvom prevzatí (inak 1. január pracovného roka). Doklad zmenený u klienta po prevzatí sa neprepíše, vráti sa v changed.
+    Doklad, ktorý sa nedá spracovať, ostatné nezastaví (failed) a nabudúce sa skúsi znova."""
+    l = billing.link(cid, provider)
+    if not l:
+        raise HTTPException(400, "Prepojenie na fakturačný program nie je nastavené (Nastavenia - Integrácie)")
+    first = str(data.get("since") or f"{c.get('year') or dt.date.today().year}-01-01")
+    try:
+        since = billing.since(l, dt.date.fromisoformat(first).isoformat())
+        rows = billing.LIST[provider](l, c, since)
+    except (billing.BillingError, ValueError) as e:
+        _billing_error(e)
+    out = {"since": since, "listed": len(rows), "imported": [], "duplicate": [], "changed": [], "failed": []}
+    for x in rows:
+        label = str(x.get("label") or x["id"])
+        seen = db.one("SELECT version, result, doc_id FROM billing_seen WHERE company_id=? AND provider=? AND remote_id=?", (cid, provider, x["id"]))
+        if seen:
+            if x["version"] and seen["version"] and x["version"] != seen["version"]:
+                out["changed"].append({"number": label, "id": seen["doc_id"]})
+            continue
+        try:
+            inv = x["make"]() if "make" in x else None
+            blob = None if inv else x["file"]()
+            if inv and not (inv["number"] or x["side"] == "received"):
+                raise billing.BillingError("doklad nemá číslo")
+            if inv and not inv["date_issue"]:
+                raise billing.BillingError("doklad nemá dátum vystavenia")
+            pdf, pdf_missing = None, False
+            if inv and x.get("pdf"):                # obraz faktúry k dokladu; bez neho sa faktúra prevezme tiež
+                try:
+                    pdf = x["pdf"]()
+                except billing.BillingError as e:
+                    if e.status in (401, 402, 429):
+                        raise
+                    pdf_missing = True
+        except billing.BillingError as e:
+            if e.status in (401, 402, 429):
+                out["failed"].append({"number": label, "error": str(e)})
+                break
+            out["failed"].append({"number": label, "error": str(e)})
+            continue
+        try:
+            with db.writing():
+                if db.one("SELECT 1 AS x FROM billing_seen WHERE company_id=? AND provider=? AND remote_id=?", (cid, provider, x["id"])):
+                    continue                                    # medzitým ho prevzal kolega
+                issued, dup, d = x["side"] == "issued", None, None
+                if inv:
+                    pid = ledger.find_partner(cid, inv["customer"] if issued else inv["supplier"])
+                    dup = db.one("SELECT id, number FROM documents WHERE company_id=? AND kind=? AND ext_number=? AND (partner_id IS ? OR ?)",
+                                 (cid, "FV" if issued else "FP", inv["number"], pid, 1 if issued else 0)) if inv["number"] else None      # číslo vlastnej faktúry je jedinečné aj bez partnera
+                    if not dup:
+                        if pdf_missing:
+                            inv["source_flags"].append("PDF faktúry sa nepodarilo stiahnuť, doklad je bez prílohy")
+                        d = _ubl_document(cid, c, a, b"", _store_file(cid, pdf, f"{provider}-{label}.pdf") if pdf else {}, inv=inv, issued=issued)
+                        db.run("UPDATE documents SET source=? WHERE id=? AND company_id=?", (provider, d["id"], cid))
+                else:
+                    r = _inbox_bytes(cid, blob[1], blob[0], "FV" if issued else "FP", c, a)
+                    d = r if isinstance(r, dict) and r.get("id") else {"id": None, "number": label}
+                hit = dup or d
+                out["duplicate" if dup else "imported"].append({"id": hit["id"], "number": hit["number"], "ext_number": label, "flags": ((d or {}).get("meta") or {}).get("flags") or []})
+                db.run("INSERT OR REPLACE INTO billing_seen(company_id, provider, remote_id, doc_id, result, version) VALUES (?,?,?,?,?,?)",
+                       (cid, provider, x["id"], hit["id"], "duplicate" if dup else "imported", x["version"]))
+        except (ValueError, HTTPException) as e:
+            out["failed"].append({"number": label, "error": str(getattr(e, "detail", e))})
+    with db.writing():
+        if not out["failed"]:                       # kým sa niečo nepodarilo, ďalšie prevzatie sa pýta od toho istého dňa
+            db.run("UPDATE billing_links SET last_pull=? WHERE company_id=? AND provider=?", (dt.datetime.now().isoformat(timespec="seconds"), cid, provider))
+        db.audit(a.name, cid, "pull", "billing_link", cid, {"provider": provider, **{k: len(out[k]) for k in ("imported", "duplicate", "changed", "failed")}})
+    return out
 
 
 @app.get(P + "/c/{cid}/documents/{did}/peppol.xml", tags=["doklady"])

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import db, engine, rules
+from . import cars, db, engine, reader, rules
 
 KEYWORDS = [  # (regex, účet, pp %, poznámka)
     (r"n[aá]jom|pren[aá]jom|rent", "518", 0, None),
@@ -179,9 +179,10 @@ def _gross(lines: list[dict], total: float | None) -> list[dict]:
     return [{**ln, "vat_code": None, "vat": None, "rate": 0} for ln in lines]
 
 
-def propose(company_id: int, doc: dict, use_model: bool | None = None, log: list | None = None) -> dict:
+def propose(company_id: int, doc: dict, use_model: bool | None = None, log: list | None = None, ask: bool = False) -> dict:
     """Vráti {'lines': [...], 'confidence': 0..1, 'note': str} pre faktúru (FP/FV). use_model: None = podľa nastavenia firmy
-    a stroja, False = len pravidlá a história (nič neopúšťa počítač)."""
+    a stroja, False = len pravidlá a história (nič neopúšťa počítač).
+    ask = účtovník chce iný návrh, než už doklad má: model (ak ho firma má povolený) sa opýta aj vtedy, keď sú si pravidlá isté."""
     company = db.one("SELECT * FROM companies WHERE id=?", (company_id,))
     partner = db.one("SELECT * FROM partners WHERE id=?", (doc["partner_id"],)) if doc.get("partner_id") else None
     meta = json.loads(doc["meta"]) if isinstance(doc.get("meta"), str) and doc.get("meta") else (doc.get("meta") or {})
@@ -198,8 +199,9 @@ def propose(company_id: int, doc: dict, use_model: bool | None = None, log: list
     country = _country(partner, meta)
     book = rules.for_company(company_id)
     who = partner or {k: (meta.get("supplier" if kind == "FP" else "customer") or {}).get(k) for k in ("ico", "ic_dph", "name")}
+    autos = cars.detect(company_id, doc, src)          # riadky dokladu, na ktorých je vozidlo (§ 85n zákona o DPH, app/cars.py)
     lines, notes, conf = [], [], []
-    for ln in src:
+    for ln, auto in zip(src, autos):
         text = " ".join(x for x in (ln.get("name"), ln.get("description")) if x) or (doc.get("text") or "")
         rate = float(ln.get("rate") or 0)
         cat = ln.get("tax_category")
@@ -208,6 +210,7 @@ def propose(company_id: int, doc: dict, use_model: bool | None = None, log: list
         amount = abs(float(ln.get("base") or 0)) * (1 if company.get("vat_payer") else 1 + rate / 100)
         rule = rules.match(book, kind, text, who, amount)
         kw = next((k for k in KEYWORDS if re.search(k[0], text.lower())), None) if kind == "FP" else None
+        firm = bool(rule) and rule["scope"] == "firma"
         if rule and hist:           # s históriou partnera je pravidlo so vzorom textu len nápoveď, rovnako ako kľúčové slovo;
             if rule["group"] == "text":         # pravidlo len podľa partnera pred jeho vlastnou históriou v programe ustúpi celkom
                 kw = (rule["account"], rule["account"][:3], rule["pp_pct"] or 0, rule["dppo_note"])
@@ -236,6 +239,13 @@ def propose(company_id: int, doc: dict, use_model: bool | None = None, log: list
         if not acct:
             acct = "518" if kind == "FP" else "602"
             why = "predvolený účet - partner bez histórie, text nič nenapovedá"
+        if auto and auto["use"] == "buy" and acct[:1] == "5" and not firm:       # kúpa vozidla nie je náklad, ani keď sa u toho istého partnera účtuje servis
+            acct, pp_pct, dppo_note, c = "042", 0, None, 0.6
+            why = "obstaranie vozidla (042) - založ kartu majetku a vozidlo"
+        if auto and float(ln.get("base") or 0) < 0 and acct[:1] in ("0", "5"):          # dobropis k autu znižuje účet, na ktorom je jeho cena
+            was = cars.original(company_id, doc)
+            if was and was["account"]:
+                acct, pp_pct, dppo_note, why = was["account"], 0, None, f"účet z pôvodnej faktúry ({was['account']})"
         goods = acct[:1] in ("0", "1") or acct[:3] in ("501", "604", "601")
         code = _vat_code(company, partner, kind, rate, cat, goods, country)
         abroad = kind == "FP" and country != "SK" and rate and cat not in ("K", "AE")      # daň iného štátu: história ani blok kód nemenia
@@ -245,18 +255,22 @@ def propose(company_id: int, doc: dict, use_model: bool | None = None, log: list
             code += "B"          # blok (zjednodušená faktúra): kontrolný výkaz oddiel B.3
         base = float(ln.get("base") or 0)
         lines.append({"account": acct, "base": base, "vat_code": code, "rate": rate, "vat": ln.get("vat"), "center_id": center,
-                      "text": ((rule or {}).get("text") or text)[:200], "pp": round(base * pp_pct / 100, 2), "dppo_note": dppo_note})
+                      "text": ((rule or {}).get("text") or text)[:200], "pp": round(base * pp_pct / 100, 2), "dppo_note": dppo_note, **({"_taxed": bool(ln.get("vat") or rate)} if auto else {})})
         if rule and rule["vat_code"] and company.get("vat_payer") and not abroad and not cat:      # kód DPH z pravidla: len tuzemský doklad platiteľa
             if rule["vat_code"] == "N0" and rate:
                 _to_gross(lines[-1])                # bez odpočtu: daň z dokladu ide do nákladu (a do nedaňovej sumy v tom istom pomere)
             else:
                 lines[-1]["vat_code"] = rule["vat_code"]
-        notes.append(f"{text[:40]}: {why}")
+        notes.append(f"{reader.cut(text, 90)}: {why}")
         conf.append(c)
     no_payer = kind == "FP" and not company.get("vat_payer")
     if no_payer:
         lines = _gross(lines, doc.get("total"))
     checks = _safe_codes(lines, kind, country, bool(company.get("vat_payer")))
+    plain = [dict(ln) for ln in lines]              # návrh pravidiel pred značkami vozidiel: podklad na opravu návrhu modelu
+    more, warned = cars.mark(company, doc, lines, autos)
+    notes += more
+    checks += warned
     if partner is None:
         checks.append("partner nie je v evidencii")
     if meta.get("customer", {}).get("ic_dph") and company.get("ic_dph") and kind == "FP" \
@@ -281,14 +295,21 @@ def propose(company_id: int, doc: dict, use_model: bool | None = None, log: list
         confidence = round(confidence * 0.6, 2)
     note = "; ".join(notes) + ((" | POZOR: " + "; ".join(checks)) if checks else "")
     result = {"lines": lines, "confidence": confidence, "note": note, "engine": "pravidlá+história"}
-    if (engine.allowed(company) if use_model is None else use_model) and confidence < 0.8:
+    if (engine.allowed(company) if use_model is None else use_model) and (ask or confidence < 0.8):
         try:
             res = _llm(company, partner, doc, meta, hist, result, log)
             if no_payer:
                 res["lines"] = _gross(res["lines"], doc.get("total") or sum(ln["base"] for ln in lines))
+                if len(set(map(bool, autos))) == 1 and autos[0] and autos[0]["vehicle"]:        # neplatiteľ: vozidlo z evidencie určí len daňovú časť nákladu
+                    told, _ = cars.mark(company, doc, res["lines"], [autos[0]] * len(res["lines"]))
+                    res["note"] = "\n".join(x for x in (res.get("note"), *told) if x)
             else:
                 _carry_vat(res["lines"], src)
                 more = _safe_codes(res["lines"], kind, country, True)
+                res["lines"], where, fixed = cars.repair(res["lines"], src, autos, plain)
+                told, warned = cars.mark(company, doc, res["lines"], where)
+                more += fixed + warned
+                res["note"] = "\n".join(x for x in (res.get("note"), *told) if x)
                 if more:
                     res["note"] = (res.get("note") or "") + " | POZOR: " + "; ".join(more)
             result = res
@@ -304,7 +325,10 @@ def _llm(company, partner, doc, meta, hist, fallback, log=None) -> dict:
     codes = db.q("SELECT code, name FROM vat_codes")
     system = ("Si slovenský účtovník. Navrhni predkontáciu dokladu v podvojnom účtovníctve. Odpovedz iba JSON: "
               '{"lines":[{"account":"518","base":0,"vat_code":"N23","rate":23,"text":"","pp":0,"dppo_note":null}],'
-              '"confidence":0.0,"note":"zdôvodnenie"}. Účet a kód DPH vyber len zo zoznamov. Ak si nie si istý, daj nízku confidence.')
+              '"confidence":0.0,"note":"zdôvodnenie"}. Účet a kód DPH vyber len zo zoznamov. Ak si nie si istý, daj nízku confidence. '
+              + cars.MODEL_RULE +
+              'Zdôvodnenie píš v celých vetách po slovensky: pri každom riadku prečo práve tento účet a kód DPH (z čoho na doklade to vyplýva), '
+              'a na konci, čo má účtovník overiť. Každý riadok dokladu začni na novom riadku, spolu najviac 1500 znakov.')
     slim = {k: meta.get(k) for k in ("lines", "supplier", "customer", "total_net", "simplified", "payment", "note") if meta.get(k)}
     head = {k: doc.get(k) for k in ("kind", "ext_number", "date_issue", "date_tax", "total", "currency", "text")}
     book = rules.for_model(rules.for_company(company["id"]), doc["kind"])
@@ -319,7 +343,7 @@ def _llm(company, partner, doc, meta, hist, fallback, log=None) -> dict:
               f"Návrh pravidiel: {json.dumps(fallback, ensure_ascii=False)}\n"
               f"Účty: {json.dumps(accounts, ensure_ascii=False)}\nKódy DPH: {json.dumps(codes, ensure_ascii=False)}")
     out = engine.ask("propose", system, [{"type": "text", "text": prompt}], key_=engine.digest(json.dumps([head, slim], ensure_ascii=False, sort_keys=True)),
-                     company_id=company["id"], doc_id=doc.get("id"), max_tokens=4000, log=log)
+                     company_id=company["id"], doc_id=doc.get("id"), max_tokens=8000, log=log)
     valid, vat = {a["number"] for a in accounts}, {c["code"] for c in codes}
     lines = out.get("lines") if isinstance(out, dict) else None
     if not lines or any(str(l.get("account") or "")[:3] not in valid for l in lines):
@@ -330,4 +354,4 @@ def _llm(company, partner, doc, meta, hist, fallback, log=None) -> dict:
         conf = max(0.0, min(1.0, float(out.get("confidence") or 0)))
     except (TypeError, ValueError):
         conf = 0.0
-    return {"lines": lines, "confidence": round(conf, 2), "note": str(out.get("note") or "")[:500], "engine": engine.config()["model"] or engine.config()["engine"]}
+    return {"lines": lines, "confidence": round(conf, 2), "note": reader.cut(out.get("note"), 6000), "engine": engine.config()["model"] or engine.config()["engine"]}

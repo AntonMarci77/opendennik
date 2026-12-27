@@ -165,16 +165,17 @@ def series(company_id: int) -> dict:
     return json.loads(r["series"]) if r and r["series"] else {}
 
 
-def next_number(company_id: int, kind: str, date: str) -> str:
+def next_number(company_id: int, kind: str, date: str, skip_id: int | None = None) -> str:
     """Ďalšie číslo dokladu podľa číselného radu firmy pre daný druh; bez nastavenia DRUHRRRR-#### (napr. FV2026-0013).
-    Značky: RRRR rok, RR rok dvojmiestne, MM mesiac dokladu, #### poradové číslo na daný počet miest. Rad bez roka pokračuje cez roky."""
+    Značky: RRRR rok, RR rok dvojmiestne, MM mesiac dokladu, #### poradové číslo na daný počet miest. Rad bez roka pokračuje cez roky.
+    skip_id = doklad, ktorý sa práve prečísluje: jeho doterajšie číslo sa nepočíta (faktúra na nový rok dostala inak 0002 namiesto 0001)."""
     date = date or dt.date.today().isoformat()
     cfg = series(company_id).get(kind) or {}
     pre, width, post = series_pattern(kind, cfg.get("pattern"))
     fill = lambda t: t.replace("RRRR", date[:4]).replace("RR", date[2:4]).replace("MM", date[5:7])
     pre, post = fill(pre), fill(post)
     rx = re.compile(re.escape(pre) + r"(\d+)" + re.escape(post))
-    used = [int(m[1]) for r in db.q("SELECT number FROM documents WHERE company_id=? AND number LIKE ?", (company_id, pre + "%" + post))
+    used = [int(m[1]) for r in db.q("SELECT number FROM documents WHERE company_id=? AND number LIKE ? AND id IS NOT ?", (company_id, pre + "%" + post, skip_id))
             if (m := rx.fullmatch(r["number"] or ""))]
     n = max(used) + 1 if used else max(int(cfg.get("start") or 1), 1)
     return f"{pre}{n:0{width}d}{post}"
@@ -438,7 +439,8 @@ def build_invoice_entries(company: dict, doc: dict, lines: list[dict]) -> list[d
              "vat_code": code["code"] if code else None, "vat_part": "Z" if code else None}
         e["md"], e["d"] = (acct, counter) if (kind == "FP") != neg else (counter, acct)
         out.append(e)
-        veh = vehicles.get(company["id"], ln["vehicle_id"]) if ln.get("vehicle_id") else None
+        # car = osobné auto, ktoré v evidencii ešte nie je: odpočet 50 % (§ 85n zákona o DPH), daňový podiel nákladu určí až evidencia
+        veh = vehicles.get(company["id"], ln["vehicle_id"]) if ln.get("vehicle_id") else vehicles.UNLISTED if ln.get("car") and kind == "FP" else None
         if veh:
             e["vehicle_id"] = veh["id"]
         if not code or code["side"] == "none":
@@ -954,7 +956,7 @@ def update_document_header(company_id: int, doc_id: int, patch: dict, actor: str
         if doc["status"] == "posted":
             raise ValueError(f"Dátum vystavenia zaúčtovaného dokladu nemožno presunúť do iného roka: číslo {doc['number']} je z radu roka {doc['date_issue'][:4]}. Vráť doklad do návrhu, potom dostane číslo z radu nového roka")
         cash = (json.loads(doc["meta"]) if doc["meta"] else {}).get("cash")
-        new["number"] = after["number"] = next_number(company_id, CASH_SERIES[cash] if doc["kind"] == "PD" and cash else EXTERNAL_SERIES if is_external(doc) else doc["kind"], after["date_issue"])
+        new["number"] = after["number"] = next_number(company_id, CASH_SERIES[cash] if doc["kind"] == "PD" and cash else EXTERNAL_SERIES if is_external(doc) else doc["kind"], after["date_issue"], doc_id)
     if doc["kind"] == "FP" and after["ext_number"] and ("ext_number" in new or "partner_id" in new):
         dup = same_invoice(company_id, after["partner_id"], after["ext_number"], doc_id) if after["partner_id"] else None
         if dup:
@@ -1349,7 +1351,9 @@ def bulk_post(company_id: int, ids: list[int] | None = None, date_to: str | None
         elif booking(company_id, d)["first"] and not booking(company_id, d)["chosen"]:
             skipped.append({"id": d["id"], "number": d["number"], "reason": "dodanie pred prvým rokom v programe - schváľ ho jednotlivo, zvoľ dátum účtovania a obdobie DPH"})
         elif (gap := total_gap(d, rows)) is not None:
-            skipped.append({"id": d["id"], "number": d["number"], "reason": f"suma v hlavičke {d['total']:.2f}, riadky dávajú {gap:.2f}"})
+            skipped.append({"id": d["id"], "number": d["number"], "reason": f"suma v hlavičke {_sk(d['total'])}, riadky dávajú {_sk(gap)}"})
+        elif d["kind"] == "FP" and _car_warn(company_id, d["id"]):
+            skipped.append({"id": d["id"], "number": d["number"], "reason": "osobné auto bez odpočtu DPH alebo s plným odpočtom (§ 85n zákona o DPH) - otvor ho a skontroluj riadky"})
         elif any(r["md"].startswith("395") or r["d"].startswith("395") for r in rows):
             skipped.append({"id": d["id"], "number": d["number"], "reason": "nespárovaný riadok na účte 395"})
         elif not ids and _read_flags(d["id"]):
@@ -1367,6 +1371,15 @@ def bulk_post(company_id: int, ids: list[int] | None = None, date_to: str | None
                                 "reason": "DPH v uzavretom období - nastav Odpočet DPH v období" if "DPH_UZAVRETE" in txt or "DPH je uzavreté" in txt
                                 else "dátum v zamknutom období" if "OBDOBIE_ZAMKNUTE" in txt or "zamknut" in txt else txt[:120]})
     return {"posted": posted, "skipped": skipped}
+
+
+def _sk(x: float) -> str:
+    return f"{x:,.2f}".replace(",", " ").replace(".", ",")
+
+
+def _car_warn(company_id: int, doc_id: int) -> bool:
+    from . import cars
+    return bool(cars.state(company_id, db.one("SELECT * FROM documents WHERE id=?", (doc_id,)))["warn"])
 
 
 def _read_flags(doc_id: int) -> str:

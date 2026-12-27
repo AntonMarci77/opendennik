@@ -171,6 +171,15 @@ CREATE TABLE IF NOT EXISTS ipostar_sent (    -- vystavené faktúry odoslané ce
   xml_hash TEXT,               -- odtlačok odoslaného XML: odmietnutá faktúra sa pošle znova, len keď sa zmenila
   PRIMARY KEY (company_id, doc_id, sandbox)
 );
+CREATE TABLE IF NOT EXISTS billing_links (   -- fakturačný program klienta (SuperFaktúra, KROS Fakturácia, Doklado); kľúč sa cez API nikdy nevracia
+  company_id INTEGER NOT NULL, provider TEXT NOT NULL, login TEXT, api_key TEXT NOT NULL, remote_company TEXT, account TEXT,
+  received INTEGER NOT NULL DEFAULT 0,      -- 1 = preberať aj prijaté doklady (náklady)
+  last_pull TEXT, PRIMARY KEY (company_id, provider)
+);
+CREATE TABLE IF NOT EXISTS billing_seen (    -- doklady z fakturačných programov, o ktorých sa už rozhodlo; version = čas zmeny u klienta pri prevzatí
+  company_id INTEGER NOT NULL, provider TEXT NOT NULL, remote_id TEXT NOT NULL, doc_id INTEGER, result TEXT, version TEXT, ts TEXT DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (company_id, provider, remote_id)
+);
 CREATE TABLE IF NOT EXISTS api_keys (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, key TEXT UNIQUE NOT NULL,
   role TEXT DEFAULT 'full',    -- full | draft (smie len vkladať doklady a návrhy)

@@ -196,7 +196,7 @@ def _book(company: dict, doc: dict, d: dict, eng: str | None, actor: str) -> dic
     meta = {**(json.loads(doc["meta"]) if doc.get("meta") else {}), "lines": lines, "supplier": d.get("supplier") or {}, "customer": d.get("customer") or {},
             "iban": (d.get("supplier") or {}).get("iban"), "total": total, "currency": d.get("currency") or "EUR", "total_net": d.get("total_net"), "simplified": d["type"] == "receipt",
             "payment": d.get("payment"), "paid": d.get("paid"),
-            "read": {"engine": eng, "type": d["type"], "decision": "book", "flags": flags, "confidence": d["confidence"], "summary": d["summary"]}}
+            "read": {"engine": eng, "type": d["type"], "decision": "book", "flags": flags, "confidence": d["confidence"], "summary": d["summary"], **{k: d[k] for k in ("records", "records_off") if d.get(k)}}}
     if lines and len({ln["rate"] for ln in lines}) == 1:
         meta["rate"] = lines[0]["rate"]
     credit_vs = None
@@ -208,11 +208,12 @@ def _book(company: dict, doc: dict, d: dict, eng: str | None, actor: str) -> dic
             credit_vs = orig["vs"] or ledger.digits(orig["ext_number"] or "")
             meta["corrects"] = {"number": orig["ext_number"] or ref}        # kontrolný výkaz oddiel C.2
             meta["read"]["credit_of"] = {"id": orig["id"], "number": orig["number"], "ext_number": orig["ext_number"]}
-            flags.append(f"dobropis k faktúre {orig['ext_number'] or ref} (doklad {orig['number']}): sumy sú záporné a v saldokonte sa započíta s ňou")
+            flags.append(f"dobropis k faktúre {orig['ext_number'] or ref} (doklad {orig['number']}): účtuje sa opačne ako faktúra, 321 na strane MD a sumy riadkov sú kladné, v saldokonte sa započíta s ňou")
         else:
             if ref:
                 meta["corrects"] = {"number": ref}
-            flags.append("dobropis: sumy sú záporné; pôvodná faktúra" + (f" {ref}" if ref else "") + " sa v programe nenašla" +
+            flags.append("dobropis: účtuje sa opačne ako faktúra, 321 na strane MD a sumy riadkov sú kladné")
+            flags.append("pôvodná faktúra" + (f" {ref}" if ref else "") + " sa v programe nenašla" +
                          (", jej číslo je zapísané z dokladu - over ho v hlavičke (Opravuje faktúru č.)" if ref else " a jej číslo sa nepodarilo prečítať - doplň ho v hlavičke (Opravuje faktúru č.), patrí do kontrolného výkazu"))
     cur = d.get("currency") or "EUR"
     if cur != "EUR":
@@ -223,7 +224,7 @@ def _book(company: dict, doc: dict, d: dict, eng: str | None, actor: str) -> dic
             flags.append(f"doklad je v mene {cur}, kurz sa nepodarilo zistiť - doplň ho v hlavičke")
     _set_meta(did, meta)
     patch = {"partner_id": pid, "ext_number": d.get("number"), "vs": credit_vs or d.get("vs") or "", "date_issue": issue, "date_tax": d.get("date_tax") or issue,
-             "date_due": d.get("date_due") or "", "total": total, "text": (lines[0]["name"] if lines and lines[0].get("name") else d["summary"]) or doc.get("file_name")}
+             "date_due": d.get("date_due") or "", "total": total, "text": (lines[0]["name"] if lines and lines[0].get("name") else reader.cut(d["summary"], 300)) or doc.get("file_name")}
     try:
         ledger.update_document_header(cid, did, patch, actor)
     except ValueError as e:              # duplicita čísla faktúry pri partnerovi, zamknuté obdobie: doklad ostáva v schránke s dôvodom
@@ -313,11 +314,12 @@ def _issue(company: dict, doc: dict, d: dict, eng: str | None, actor: str) -> di
             if orig:
                 meta["corrects"] = {"number": orig["ext_number"] or orig["number"]}
                 meta["read"]["credit_of"] = {"id": orig["id"], "number": orig["number"], "ext_number": orig["ext_number"]}
-                flags.append(f"dobropis k faktúre {orig['ext_number'] or orig['number']} (doklad {orig['number']}): sumy sú záporné a v saldokonte sa započíta s ňou")
+                flags.append(f"dobropis k faktúre {orig['ext_number'] or orig['number']} (doklad {orig['number']}): účtuje sa opačne ako faktúra, 311 na strane D a sumy riadkov sú kladné, v saldokonte sa započíta s ňou")
             else:
                 if ref:
                     meta["corrects"] = {"number": ref}
-                flags.append("dobropis: sumy sú záporné; pôvodná faktúra" + (f" {ref}" if ref else "") + " sa v programe nenašla" +
+                flags.append("dobropis: účtuje sa opačne ako faktúra, 311 na strane D a sumy riadkov sú kladné")
+                flags.append("pôvodná faktúra" + (f" {ref}" if ref else "") + " sa v programe nenašla" +
                              (", jej číslo je zapísané z dokladu" if ref else " a jej číslo sa nepodarilo prečítať - doplň ho, patrí do kontrolného výkazu"))
         old = doc["number"]
         db.run("UPDATE documents SET kind='FV', number=?, meta=? WHERE id=?", (ledger.next_number(cid, ledger.EXTERNAL_SERIES, issue), json.dumps(meta, ensure_ascii=False), did))
@@ -330,7 +332,7 @@ def _issue(company: dict, doc: dict, d: dict, eng: str | None, actor: str) -> di
                 flags.append(f"doklad je v mene {cur}, kurz sa nepodarilo zistiť - doplň ho v hlavičke")
         ledger.update_document_header(cid, did, {"partner_id": pid, "ext_number": number or None, "vs": d.get("vs") or "", "date_issue": issue, "date_tax": d.get("date_tax") or issue,
                                                  "date_due": d.get("date_due") or "", "total": total,
-                                                 "text": (lines[0]["name"] if lines and lines[0].get("name") else d["summary"]) or doc.get("file_name")}, actor)
+                                                 "text": (lines[0]["name"] if lines and lines[0].get("name") else reader.cut(d["summary"], 300)) or doc.get("file_name")}, actor)
         now = _doc(cid, did)
         pr = ai.propose(cid, now, use_model=False)
         if bare:                # dôvod nulovej sadzby je neznámy: riadok bez kódu DPH, nie V23 s nulovou daňou
@@ -368,12 +370,13 @@ def _hold(company: dict, doc: dict, d: dict, eng: str | None, actor: str) -> dic
                      **({"issued": True} if reader.is_party(company, d.get("supplier")) and not reader.is_party(company, d.get("customer")) else {}),
                      **({"party": d["party"]} if (d.get("party") or {}).get("role") == "unknown" else {}),
                      **({"ref_number": d["ref_number"]} if d.get("ref_number") else {}),
+                     **{k: d[k] for k in ("records", "records_off", "parties", "foreign") if d.get(k)},
                      # hlavička a rozpis podľa sadzieb: z nich sa predvyplní zálohová faktúra prijatá (tlačidlo v náhľade)
                      "number": d.get("number"), "vs": d.get("vs"), "date_due": d.get("date_due"), "currency": d.get("currency") or "EUR",
                      "lines": [{"base": ln["base"], "rate": ln["rate"]} for ln in _lines(d, [])] if (d.get("party") or {}).get("role") != "unknown" else
                               [{"base": ln["base"], "rate": ln["rate"]} for ln in d.get("lines") or []]}}
     _set_meta(did, meta)
-    patch = {"text": d["summary"] or doc.get("text")}
+    patch = {"text": reader.cut(d["summary"], 300) or doc.get("text")}
     if d.get("date_issue"):
         patch.update(date_issue=d["date_issue"], date_tax=d.get("date_tax") or d["date_issue"])
     if d.get("total") is not None:
@@ -542,7 +545,7 @@ def apply_failed(cid: int, did: int, res: dict | None, error) -> None:
     if not doc:
         return
     engine.write_log((res or {}).get("log") or [], did)
-    why = str(getattr(error, "detail", None) or error)[:300]
+    why = str(getattr(error, "detail", None) or error)[:1000]
     meta = {**(json.loads(doc["meta"]) if doc.get("meta") else {}), "read": {"engine": (res or {}).get("engine"), "decision": "error", "reason": why}}
     _set_meta(did, meta)
     db.run("UPDATE documents SET ai_note=? WHERE id=?", (f"Doklad sa prečítal, ale návrh sa nepodarilo zapísať: {why}. Zaúčtuj ho ručne alebo ho daj prečítať znova.", did))
@@ -554,8 +557,8 @@ def propose_failed(cid: int, did: int, res: dict | None, error) -> None:
     if not doc:
         return
     engine.write_log((res or {}).get("log") or [], did)
-    why = str(getattr(error, "detail", None) or error)[:300]
-    db.run("UPDATE documents SET ai_note=? WHERE id=?", (((doc.get("ai_note") or "") + f" | Návrh modelu sa nepodarilo zapísať: {why}")[:2000], did))
+    why = str(getattr(error, "detail", None) or error)[:1000]
+    db.run("UPDATE documents SET ai_note=? WHERE id=?", (((doc.get("ai_note") or "") + f" | Návrh modelu sa nepodarilo zapísať: {why}")[:9000], did))
 
 
 def pending(cid: int) -> dict:
@@ -606,6 +609,6 @@ async def worker(write_lock: asyncio.Lock, store) -> None:
                             raise
             STATE[did] = {"company_id": cid, "state": "done", "error": None}
         except Exception as e:             # jedna chyba nesmie zastaviť frontu
-            STATE[did] = {"company_id": cid, "state": "error", "error": str(e)[:300]}
+            STATE[did] = {"company_id": cid, "state": "error", "error": str(e)[:1000]}
         finally:
             _queue.task_done()

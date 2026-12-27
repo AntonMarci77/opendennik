@@ -364,6 +364,45 @@ def build(target: Path) -> dict:
     return expect
 
 
+def registers(target: Path, me: dict = ME) -> dict:
+    """Doklady, z ktorých vznikajú záznamy v evidenciách (27. 12. 2026): faktúra za osobné auto, nájomná zmluva firmy a nájomná zmluva cudzích strán.
+    Odpovede modelu sú v tvare, v akom ich model naozaj vracia, aj s kódom spolu s popisom. Vráti {názov súboru: obsah}."""
+    rec = target / "zaznamy"
+    rec.mkdir(parents=True, exist_ok=True)
+    cus = {"name": me["name"], "ico": me["ico"], "dic": me.get("dic"), "ic_dph": me.get("ic_dph"), "person": False}
+    out = {}
+    shop = {"name": "Autosalón Vzor, s. r. o.", "addr": "Diaľničná 5, 821 04 Bratislava", "ico": "99000881", "dic": "2099000881", "ic_dph": "SK2099000881", "iban": "SK5402000000001000000881"}
+    ls = [("Škoda Octavia, VIN TMBSKUSKA26000001, BA883XY", 28000.00, 23)]
+    out["faktura_auto.pdf"] = (invoice("Faktúra", "2026883", shop, me, "2026-12-18", "2027-01-08", ls, "2026883", "Kategória vozidla M1."), [_inv_answer(
+        "invoice", "2026883", shop, cus, "2026-12-18", "2027-01-08", ls, "2026883", "Faktúra za osobné motorové vozidlo Škoda Octavia Combi", records=[
+            {"obj": "asset", "why": "kúpa vozidla", "fields": {"name": "Škoda Octavia Combi 2.0 TDI", "cost": 28000.00, "date_in": "2026-12-18", "account": "022 hnuteľné veci"}},
+            {"obj": "vehicle", "why": "vozidlo z faktúry", "fields": {"plate": "BA 883 XY", "name": "Škoda Octavia Combi 2.0 TDI", "vin": "TMBSKUSKA26000001", "category": "M1 osobné vozidlo",
+                                                                       "first_registration": "2026-12-18", "fuel": "std benzín alebo nafta", "ccm": 1968, "kw": 110}}])])
+    lessor = {"name": "SKÚŠKA Prenájom techniky, s. r. o.", "ico": "99000883"}
+    name = "Multifunkčné kopírovacie zariadenie MK-300, výrobné číslo 0883"
+    out["zmluva_najom_kopirka.pdf"] = (text_pdf("Zmluva o operatívnom lízingu č. OL-883/2026", [
+        f"Prenajímateľ: {lessor['name']}, Skúšobná 83, 811 01 Bratislava, IČO: {lessor['ico']}", f"Nájomca: {me['name']}, IČO: {me['ico']}",
+        f"Predmet nájmu: {name}. Nájom sa začína 01.01.2027 a trvá 36 mesiacov.",
+        "Mesačné nájomné 120,00 EUR bez DPH, prvá splátka 15.01.2027, ďalšie vždy k 15. dňu mesiaca, variabilný symbol 8832026. K nájomnému sa účtuje DPH 23 %.",
+        "V Bratislave dňa 18.12.2026"]), [
+        {"pages": [1], "type": "contract", "supplier": {}, "customer": {}, "number": "OL-883/2026", "date_issue": "2026-12-18", "currency": "EUR", "total": None, "lines": [],
+         "parties": [{"name": lessor["name"], "ico": lessor["ico"], "role": "prenajímateľ"}, {"name": me["name"], "ico": me["ico"], "role": "nájomca"}],
+         "records": [{"obj": "schedule", "why": "zmluva zakladá mesačné nájomné", "fields": {
+             "kind": "op_lease nájom a operatívny lízing", "name": name, "partner": lessor["name"], "contract_no": "OL-883/2026", "vs": "8832026", "start_date": "2027-01-01",
+             "first_due": "2027-01-15", "amount": 120.0, "n": 36, "vat_rate": 23}}],
+         "summary": "Zmluva o operatívnom lízingu kopírovacieho zariadenia na 36 mesiacov", "unreadable": [], "confidence": 0.95}])
+    out["zmluva_najom_cudzia.pdf"] = (text_pdf("Zmluva o nájme nebytových priestorov č. 7/2026", [
+        "Prenajímateľ: Budovy Vzor, a. s., Domová 7, 811 01 Bratislava, IČO: 99000884", "Nájomca: Kvetinárstvo Vzor, s. r. o., Lipová 2, 917 01 Trnava, IČO: 99000094",
+        "Predmetom nájmu je predajňa s výmerou 42 m2. Mesačné nájomné 350,00 EUR, splatné k 5. dňu mesiaca, prvá splátka 05.01.2027, nájom na 24 mesiacov.", "V Trnave dňa 15.12.2026"]), [
+        {"pages": [1], "type": "contract", "supplier": {}, "customer": {}, "number": "7/2026", "date_issue": "2026-12-15", "currency": "EUR", "total": None, "lines": [],
+         "parties": [{"name": "Budovy Vzor, a. s.", "ico": "99000884", "role": "prenajímateľ"}, {"name": "Kvetinárstvo Vzor, s. r. o.", "ico": "99000094", "role": "nájomca"}],
+         "records": [{"obj": "schedule", "why": "zmluva zakladá mesačné nájomné", "fields": {"kind": "op_lease", "name": "Nájom predajne", "partner": "Budovy Vzor, a. s.", "first_due": "2027-01-05", "amount": 350.0, "n": 24}}],
+         "summary": "Zmluva o nájme predajne na 24 mesiacov", "unreadable": [], "confidence": 0.95}])
+    for data, docs in out.values():
+        (rec / f"read_{hashlib.sha256(data).hexdigest()[:20]}.json").write_text(json.dumps({"documents": docs}, ensure_ascii=False, indent=1), encoding="utf8")
+    return {n: x[0] for n, x in out.items()}
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "sample" / "ai"
     for name, dec in build(out).items():

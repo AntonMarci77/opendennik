@@ -152,7 +152,7 @@ def pdf_split(data: bytes, pages: list[int]) -> bytes:
     return buf.getvalue()
 
 
-IMG_FORMATS = ("JPEG", "PNG", "WEBP", "TIFF", "GIF", "MPO")      # len druhy, ktoré program prijíma; ostatné čítačky knižnice sa cudziemu súboru nesprístupnia
+IMG_FORMATS = ("JPEG", "PNG", "WEBP", "TIFF", "GIF")      # len druhy, ktoré program prijíma; ostatné čítačky knižnice sa cudziemu súboru nesprístupnia. MPO (dvojfotka z telefónu) otvára čítačka JPEG; ako vlastný druh ju knižnica nepozná a každé HEIC za ňou skončilo chybou
 
 
 def image_jpeg(data: bytes, heic: bool = False) -> bytes:
@@ -459,6 +459,14 @@ def local_read(pages: list[str], company: dict, own_ibans: set[str] | None = Non
             vat = re.search(r"(?:dph spolu|spolu dph|suma dph|celkom dph|dan spolu|total vat|vat total)\D{0,15}?" + amt, low)
             if net and vat and _num(net.group(1)) is not None and _num(vat.group(1)) is not None and abs(_num(net.group(1)) + _num(vat.group(1)) - tot) <= 0.02:
                 d["total_net"], d["vat_total"] = _num(net.group(1)), _num(vat.group(1))
+    if typ in ("invoice", "credit_note") and role["role"] == "customer":       # kúpa vozidla: riadok faktúry s jeho názvom dá text dokladu a záznam do evidencie
+        from . import cars
+        car = cars.item_in(text, [x for x in (tot, d.get("total_net"), *(ln["base"] for ln in d["lines"])) if x])
+        if car:
+            d["summary"] = car["name"]
+            if len(d["lines"]) == 1 and not d["lines"][0].get("name"):
+                d["lines"][0]["name"] = car["name"]
+            d["records"] = [{"obj": "vehicle", "why": "vozidlo je na riadku faktúry; údaje sú z textu PDF, over ich", "fields": car}]
     return {"documents": [d], "engine": "program (text PDF)"}
 
 
@@ -531,8 +539,21 @@ PROMPT = """Súbor môže obsahovať jeden alebo viac dokladov (napr. niekoľko 
                                       //  gross = hrubé mzdy bez náhrady príjmu pri PN; sick_pay = náhrada príjmu pri dočasnej PN; meal_allowance = finančný príspevok
                                       //  na stravovanie vyplatený so mzdou; tax_withheld = zrážková daň; tax_bonus = vyplatený daňový bonus; other_deductions = zrážky
                                       //  zo mzdy (exekúcie, sporenie, stravné lístky); net = suma na výplatu. Čo v súhrne nie je, daj 0.
- "parties":[],                        // len pri zmluve: zmluvné strany
- "summary":"jedna veta, čo je to za doklad",
+ "parties":[],                        // len pri zmluve: všetky zmluvné strany, tvar {"name":"","role":"prenajímateľ, nájomca, objednávateľ...","ico":null}
+ "records":[],                        // návrhy do evidencií, len keď ich doklad naozaj zakladá, inak prázdne pole. Čo na doklade nie je, vynechaj. Tvar: {"obj":"asset","why":"dôvod","fields":{...}}
+                                      //  Polia account, category, fuel a kind sú kódy: napíš len jeden kód zo zoznamu, bez vysvetlenia a bez ďalšieho textu. Čísla bez jednotiek.
+                                      //  asset (kúpený stroj, prístroj, nábytok, vozidlo, softvér dlhodobej povahy, nie drobný materiál ani tovar na predaj):
+                                      //   {"name":"","cost":0.00 cena bez DPH,"date_in":"RRRR-MM-DD deň dodania","account":"022","tax_group":2}
+                                      //   account: 022 = hnuteľné veci a vozidlá; 021 = stavby; 013 = softvér. tax_group: odpisová skupina 0 až 6, len ak je zrejmá
+                                      //  vehicle (kúpa alebo nájom vozidla, osvedčenie o evidencii, nie tankovanie ani servis):
+                                      //   {"plate":"EČV","name":"značka a model","vin":"","category":"M1","first_registration":"RRRR-MM-DD","fuel":"std","ccm":0,"kw":0}
+                                      //   category: kategória z dokladu alebo osvedčenia (M1 = osobné auto, N1 = nákladné do 3,5 t, L1e, L3e = motocykle...), vynechaj ju, ak na doklade nie je
+                                      //   fuel: std = benzín alebo nafta; el = len elektrina; hyb = hybrid; gas = CNG alebo LNG; h2 = vodík
+                                      //  schedule (zmluva alebo doklad, z ktorého plynú splátky, nájomné alebo úver; nie jednorazová zmluva):
+                                      //   {"kind":"op_lease","name":"krátky názov predmetu alebo zmluvy","partner":"druhá strana","contract_no":"","vs":"","start_date":"RRRR-MM-DD",
+                                      //    "first_due":"RRRR-MM-DD prvá splátka","amount":istina úveru alebo cena predmetu, pri nájme mesačné nájomné bez DPH,"annual_rate":úrok % ročne,"n":počet splátok,"down_payment":0.00,"residual":0.00,"vat_rate":0,"plate":"EČV pri aute"}
+                                      //   kind: loan = úver alebo pôžička; fin_lease = finančný lízing; op_lease = nájom alebo operatívny lízing; accrual = časové rozlíšenie
+ "summary":"čo je to za doklad a čo je na ňom pre zaúčtovanie dôležité, jedna až tri celé vety",
  "unreadable":[],"confidence":0.0}]}
 Pravidlá: sumy ako čísla s bodkou; dátumy RRRR-MM-DD; IČO, DIČ a IČ DPH bez medzier; blok z registračnej pokladnice je "receipt";
 zálohová faktúra alebo predfaktúra je "proforma"; doklad, ktorý nie je účtovný (zmluva, objednávka, ponuka, upomienka), nerozpisuj na riadky."""
@@ -629,6 +650,44 @@ def _iso(x) -> str | None:
         return None
 
 
+def cut(text: str, limit: int) -> str:
+    """Dlhý text sa skráti na konci slova a skrátenie je vidieť; uprostred vety bez znaku nekončí nikdy."""
+    text = str(text or "").strip()
+    return text if len(text) <= limit else text[:limit - 2].rsplit(None, 1)[0] + " …"
+
+
+def party_of(x) -> dict | None:
+    """Zmluvná strana z odpovede modelu: objekt s názvom, úlohou a IČO, alebo len text („Stavby Vzor, s. r. o., IČO: 99000051“)."""
+    if isinstance(x, dict):
+        get = lambda *ks: next((str(x[k]).strip() for k in ks if x.get(k) not in (None, "", False)), "")
+        p = {"name": cut(get("name", "názov", "nazov", "meno"), 160), "role": cut(get("role", "rola", "úloha", "type", "typ"), 60), **{k: _id(x.get(k)) for k in ("ico", "dic", "ic_dph")}}
+    else:
+        text = " ".join(str(x or "").split())
+        ico = re.search(r"I[ČC]O\s*[:.]?\s*(\d{2}\s?\d{3}\s?\d{3})\b", text)
+        p = {"name": cut(re.sub(r"[\s,;(]*I[ČC]O\s*[:.]?\s*\d{2}\s?\d{3}\s?\d{3}\)?", "", text), 160), "ico": _id(ico.group(1)) if ico else ""}
+    p = {k: v for k, v in p.items() if v}
+    return p if p.get("name") or p.get("ico") else None
+
+
+def party_text(p: dict) -> str:
+    more = ", ".join(x for x in (p.get("role"), f"IČO {p['ico']}" if p.get("ico") else None) if x)
+    return (p.get("name") or "strana bez názvu") + (f" ({more})" if more else "")
+
+
+def foreign_contract(company: dict, d: dict, text: str = "") -> bool:
+    """Zmluva, v ktorej firma nie je stranou: v texte zmluvy nie je jej IČO, DIČ, IČ DPH ani názov; bez textu (sken) sú prečítané aspoň dve strany
+    a žiadna z nich to nie je. Keď sa to povedať nedá, zmluva cudzia nie je."""
+    if d.get("type") != "contract":
+        return False
+    sides = [p for p in (*(d.get("parties") or []), d.get("supplier"), d.get("customer")) if p]
+    if any(is_party(company, p) for p in sides):
+        return False
+    flat = re.sub(r"[\s.\-]", "", text).upper()
+    if len(flat) >= 200:
+        return not any(_id(company.get(k)) and _id(company.get(k)) in flat for k in ("ico", "dic", "ic_dph")) and not _same_name(company.get("name"), " ".join(text.split()))
+    return len({_core(p.get("name")) or p.get("ico") for p in sides}) >= 2
+
+
 def clean(d: dict) -> dict:
     """Odpoveď modelu v tvare, s ktorým program počíta: známy druh, čísla ako čísla, dátumy ako dátumy, identifikátory bez medzier."""
     typ = d.get("type") if d.get("type") in TYPES else "other"
@@ -643,9 +702,15 @@ def clean(d: dict) -> dict:
            "date_issue": _iso(d.get("date_issue")), "date_tax": _iso(d.get("date_tax")), "date_due": _iso(d.get("date_due")),
            "currency": (str(d.get("currency") or "EUR").upper()[:3]), "total": _f(d.get("total")), "total_net": _f(d.get("total_net")),
            "vat_total": _f(d.get("vat_total")), "lines": lines, "payment": d.get("payment") if d.get("payment") in ("cash", "card", "transfer") else "unknown",
-           "paid": bool(d.get("paid")), "parties": [str(x)[:120] for x in d.get("parties") or []][:6], "summary": str(d.get("summary") or "")[:300],
+           "paid": bool(d.get("paid")), "parties": [p for p in map(party_of, d.get("parties") or []) if p][:6] if isinstance(d.get("parties"), list) else [], "summary": cut(str(d.get("summary") or ""), 1500),
            "unreadable": [str(x)[:40] for x in d.get("unreadable") or []][:12],
            "confidence": max(0.0, min(1.0, _f(d.get("confidence")) or 0.0))}
+    if d.get("records"):
+        from . import suggest
+        off: list = []
+        out["records"] = suggest.clean(d["records"], off)
+        if off:                 # čo sa z návrhu do evidencií nedalo použiť a prečo: vidí to účtovník pri doklade (suggest.trace)
+            out["records_off"] = off
     if typ == "credit_note" and d.get("ref_number"):
         out["ref_number"] = str(d["ref_number"]).strip()[:40]
     pay = d.get("payroll")
@@ -704,7 +769,8 @@ def triage(company: dict, d: dict) -> dict:
         return {"decision": "ask", "reason": "Zálohovú faktúru vystavila táto firma (je na nej ako dodávateľ). Neeviduje sa ako prijatá: vystavené zálohové faktúry sú vo Faktúrach, "
                                              "prijatá platba sa zaúčtuje z banky.", "flags": flags}
     if typ not in BOOKABLE:
-        extra = {"contract": " Ak zakladá splátky alebo nájom, zadaj ju v Zmluvách." + (f" Zmluvné strany: {', '.join(d['parties'])}." if d.get("parties") else ""),
+        extra = {"contract": (" Firma v nej nie je zmluvnou stranou - over, či k nej patrí; do evidencie zmlúv sa nenavrhuje." if d.get("foreign") else " Ak zakladá splátky alebo nájom, zadaj ju v Zmluvách.")
+                             + (f" Zmluvné strany: {' / '.join(party_text(p) for p in d['parties'])}." if d.get("parties") else ""),
                  "proforma": " Úhrada sa zaúčtuje z banky ako preddavok; faktúra príde po úhrade.",
                  "payroll": " Z mesačnej mzdovej rekapitulácie za firmu vie program navrhnúť mzdový doklad; výplatnú pásku jedného zamestnanca ani "
                             "prehľad bez hrubých miezd nezaúčtuje. Mzdy z MRP sa dajú načítať aj exportom do PÚ."}.get(typ, "")
@@ -811,6 +877,10 @@ def read(data: bytes, filename: str, company: dict, doc_id: int | None = None, a
         d = clean(raw)
         if isinstance(raw.get("party"), dict):
             d["party"] = raw["party"]
+        if d["type"] == "contract":
+            mine = [pages[p - 1] for p in d["pages"] if 1 <= p <= len(pages)] if pages and len(res["documents"]) > 1 else pages
+            if foreign_contract(company, d, "\n".join(mine or [])):
+                d["foreign"] = True
         d["triage"] = triage(company, d)
         docs.append(d)
     if by_model and pages:

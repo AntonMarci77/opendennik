@@ -382,14 +382,14 @@ def companies_of(user: dict) -> list[dict]:
 # Cesty pod /c/{firma}, ktoré smie klient. Všetko ostatné je pre účtovníkov. Majiteľ má navyše saldokonto, úhrady a prehľad,
 # a ak to účtovník pri firme zapne (client_books), aj denník a hlavnú knihu na čítanie.
 CLIENT_KINDS = ("FV", "ZV", "FP", "ZP", "PD")
-CLIENT = [("GET", r"/lookups"), ("GET", r"/documents(/\d+(/(file|invoice\.pdf|qr\.svg|peppol\.xml))?)?"), ("POST", r"/invoices"), ("PUT", r"/invoices/\d+"),
+CLIENT = [("GET", r"/lookups"), ("GET", r"/documents(/\d+(/(file|view|attachment/\d+|invoice\.pdf|qr\.svg|peppol\.xml))?)?"), ("POST", r"/invoices"), ("PUT", r"/invoices/\d+"),
           ("POST", r"/documents/\d+/ipostar(/status)?"),          # klient smie svoju vystavenú faktúru poslať cez poštára a pozrieť jej stav
           ("DELETE", r"/invoices/\d+"), ("POST", r"/inbox"), ("GET", r"/partners"), ("POST", r"/partners"), ("GET", r"/bank-accounts"), ("GET", r"/series"),
           ("GET", r"/mailbox")]            # klient dostane len adresu, na ktorú sa posielajú doklady firmy
 OWNER = [("GET", r"/client/[a-z-]+"), ("POST", r"/client/[a-z-]+"), ("GET", r"/client/report\.pdf"), ("GET", r"/reports/open-items"), ("GET", r"/vat/[\dQ-]+/payment\.pdf"),
          ("GET", r"/tax-payment(\.(pdf|xml))?"), ("GET", r"/dividends/info"), ("POST", r"/dividends(/calc)?")]
 BOOKS = [("GET", r"/journal"), ("GET", r"/reports/(trial-balance|account/[\w.]+|statements)")]
-READ_DENIED = (r"/audit", r"/odoo", r"/ipostar", r"/api-keys")
+READ_DENIED = (r"/audit", r"/odoo", r"/ipostar", r"/billing", r"/api-keys")
 
 
 def allowed(role: str, method: str, path: str, books: bool = False) -> bool:

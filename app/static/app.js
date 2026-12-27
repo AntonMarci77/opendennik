@@ -244,7 +244,7 @@ async function api(method, path, body, raw, meta) {
   if (meta && 'seen' in meta) opt.headers['x-seen'] = encodeURIComponent(JSON.stringify(meta.seen ?? null));      // hodnoty záznamu, ako ich obrazovka ukazuje (main._shown): rozvrh, banka, pokladnice, zámok, rady, daňové evidencie
   if (raw) opt.body = body; else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['content-type'] = 'application/json'; }
   // server, ktorý neodpovedá alebo je z iného spustenia, sa musí ukázať na obrazovke - nie ostať ako prázdna stránka
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), raw ? 120000 : 30000);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), raw ? 120000 : /\/(read|propose)(\?|$)/.test(path) ? 180000 : 30000);      // čítanie a návrh čakajú na model
   // zápis, na ktorý neprišla odpoveď, mohol prebehnúť: to isté stlačenie s tým istým obsahom pošle ten istý kľúč a server zápis nezopakuje
   const write = method !== 'GET' && !raw && !/\/(calc|preview)(\?|$)/.test(path), sig = write ? `${method} ${path} ${opt.body || ''}` : ''; if (write) opt.headers['x-req-id'] = LOST.get(sig) || reqId();
   let r;
@@ -512,7 +512,7 @@ const NAV_MAIN = ['dennik', 'doklady', 'saldo', 'hk', 'dph', 'zavierka', 'nastav
 async function nav() {
   const pend = isClient() ? [] : await api('GET', C('/documents?status=inbox,proposed'));
   const n = $('#nav'); n.innerHTML = '';
-  const link = ([k, t]) => { const key = NAV_KEYS.indexOf(k) + 1; return h('a', { class: S.view === k ? 'on' : '', title: key ? `Alt+${key}` : null, onclick: () => { if (leaveMain()) go(k); } }, t,
+  const link = ([k, t]) => { const key = NAV_KEYS.indexOf(k) + 1; return h('a', { class: S.view === k ? 'on' : '', title: key ? `Alt+${key}` : null, onclick: () => { if (leaveMain()) { if (k === 'doklady' && $('#wrap').classList.contains('docs')) closePane(); go(k); } } }, t,
     k === 'doklady' && pend.length ? h('span', { class: 'n' }, pend.length) : null); };
   const c = S.L.company, p = $('#period'), d2 = x => `${x.slice(8, 10)}.${x.slice(5, 7)}.${x.slice(2, 4)}`;
   document.body.classList.toggle('client', isClient());
@@ -550,13 +550,14 @@ function firmFinder() {
 // Karty obrazovky: zvolená karta je v adrese (#firma/obrazovka/karta), takže ju drží F5 aj Alt+šípka; go(v) bez karty ostáva na poslednej
 const tabBar = (view, tabs, cur) => h('span', { class: 'seg' }, tabs.map(([k, t]) => h('button', { class: k === cur ? 'on' : '', onclick: () => go(view, k) }, t)));
 function go(v, tab) {
+  S.small = false;
   if ($('#stale')) $('#stale').remove();
   VIEWS = viewsFor(myRole());
   if (v === 'firmy') { S.view = 'firmy'; location.hash = `${S.cid}/firmy`; document.title = tr('Moje firmy'); closePane(); nav(); return vFirmy(); }
   S.view = VIEWS.some(x => x[0] === v) ? v : VIEWS[0][0]; if (tab !== undefined) S.tab[S.view] = tab || null;
   location.hash = `${S.cid}/${S.view}` + (S.tab[S.view] ? '/' + S.tab[S.view] : '');
   document.title = `${S.L.company.name} - ${tr(VIEWS.find(x => x[0] === S.view)[1])} ${S.L.company.year}`;      // záložky s rôznymi firmami sa dajú rozlíšiť
-  nav(); ({ dennik: vDennik, doklady: vDoklady, partneri: vPartneri, saldo: vSaldo, hk: vHK, rozvrh: vRozvrh, majetok: vMajetok, vozidla: vVozidla, cesty: () => vCesty(), dph: vDPH, platby: vPlatby, zavierka: vZavierka, zmluvy: vZmluvy, nastavenia: vNastavenia, kdoklady: vKlientDoklady, kprehlad: vKlientPrehlad, kfaktury: vKlientFaktury, kuhrady: vKlientUhrady, kdennik: vKlientDennik, khk: () => vKlientHK() })[S.view](); }
+  nav(); ({ dennik: vDennik, doklady: vDoklady, partneri: vPartneri, saldo: vSaldo, hk: vHK, rozvrh: vRozvrh, majetok: vMajetok, vozidla: vVozidla, cesty: () => vCesty(), dph: vDPH, platby: vPlatby, zavierka: vZavierka, zmluvy: vZmluvy, nastavenia: vNastavenia, kdoklady: vKlientDoklady, kprehlad: vKlientPrehlad, kfaktury: vKlientFaktury, kuhrady: vKlientUhrady, kdennik: vKlientDennik, khk: () => vKlientHK() })[S.view](); placePane(); }
 const main = (...k) => { const m = $('#main'); m.innerHTML = ''; m._dirty = false; m.ondragover = m.ondragleave = m.ondrop = null; m.classList.remove('dropping'); m.append(...k.flat(9).filter(Boolean)); };
 
 /* ------------------------------------------------------------------ denník */
@@ -820,29 +821,169 @@ const confTag = c => c == null ? '' : h('span', { class: 'tag ' + (c >= CONF[0] 
 const initials = n => n === 'ai' ? 'ai' : /^pošta: /.test(n || '') ? mailInitials(n.slice(7)) : (n || '').split(/[\s.@_:-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
 const whoLong = (created, posted, at) => [created ? tx(`vytvoril ${created}`) : null, posted ? tx(`schválil ${posted}`) + (at ? ' ' + dsk(String(at).slice(0, 10)) : '') : null].filter(Boolean).join(', ');
 const whoTag = (created, posted, at) => h('span', { title: whoLong(created, posted, at) }, created === 'ai' ? h('span', { class: 'tag' }, 'ai') : initials(created), posted ? ' ✓' : '');
-// Poznámka dokladu: dôvody návrhu ako obyčajný text, každé upozornenie (POZOR, kontroly importu miezd) ako vlastný riadok
-// Čo ešte treba urobiť mimo dokladu: karta majetku, vozidlo, zmluva so splátkami. Program tieto záznamy sám nezakladá
-// (odpisová skupina, doba odpisovania, splátkový kalendár sú rozhodnutia účtovníka), len na ne upozorní a otvorí správnu evidenciu.
-function nextSteps(d) {
-  if (isClient()) return [];
-  const out = [], box = (text, ...btns) => out.push(h('div', { class: 'note next' }, h('b', {}, 'Ďalší krok: '), text, ' ', btns));
-  const btn = (t, fn) => h('button', { class: 'sec', style: 'margin-left:6px', onclick: fn }, t);
-  const txt = [d.text, (d.meta && d.meta.read && d.meta.read.summary) || '', ...d.entries.map(e => e.text || '')].join(' ').toLowerCase();
-  const fixed = d.entries.filter(e => /^0[1-4]\d/.test(e.md || '')), lk = d.links || [], card = lk.some(l => l.obj === 'asset'), contract = lk.some(l => l.obj === 'schedule');
-  lk.forEach(l => out.push(h('div', { class: 'note next' }, h('b', {}, l.obj === 'asset' ? 'Karta majetku: ' : 'Zmluva: '), h('span', { class: 'link', onclick: () => { closePane(); S.view = l.obj === 'asset' ? 'majetok' : 'zmluvy'; nav(); l.obj === 'asset' ? vMajetok(l.obj_id) : vZmluvy(l.obj_id); } }, l.label))));
-  if (d.kind === 'FP' && fixed.length && !card) {
-    const cost = fixed.reduce((s, e) => s + (e.amount || 0), 0), acct = fixed[0].md.slice(0, 3), a = /^04/.test(acct) ? '022' : acct;
-    box(tx(`doklad účtuje dlhodobý majetok (účet ${acct}, ${fmt(cost)}). Kartu majetku program sám nezakladá - bez nej sa majetok neodpisuje.`),
-      btn('Založiť kartu majetku', () => { S.assetPre = { doc_id: d.id, name: d.text || '', cost: String(Math.round(cost * 100) / 100).replace('.', ','), date_in: d.date_tax || d.date_issue, account: a }; closePane(); go('majetok'); }));
-    if (/vozid|automobil|\bauto\b|motor|ečv|ecv/.test(txt)) box('ak ide o vozidlo, zapíš ho aj do evidencie vozidiel (daň z motorových vozidiel, pohonné látky).', btn('Otvoriť Vozidlá', () => { closePane(); go('vozidla'); }));
+/* Podoba dokladu (27. 12. 2026): čo vidí účtovník vľavo, keď doklad kontroluje. PDF a obrázok ukáže prehliadač, faktúru vystavenú v programe
+   jej PDF; elektronickú faktúru (XML), bankový výpis camt.053, Word a Excel rozoberie server (docview.py) a tu sa z nich nakreslí hárok. */
+const txt = x => document.createTextNode(String(x ?? ''));        // údaj z dokladu: neprekladá sa
+const UNIT = { C62: 'ks', H87: 'ks', EA: 'ks', HUR: 'hod', DAY: 'deň', WEE: 'týždeň', MON: 'mes.', ANN: 'rok', KGM: 'kg', GRM: 'g', TNE: 't', LTR: 'l', MTR: 'm', MTK: 'm²', MTQ: 'm³', KMT: 'km', KWH: 'kWh', SET: 'sada', PR: 'pár', XPK: 'bal' };
+const VCAT = { AE: 'prenesenie daňovej povinnosti', K: 'dodanie do iného členského štátu', E: 'oslobodené od dane', Z: 'nulová sadzba', G: 'vývoz', O: 'mimo predmetu dane' };
+function docSheet(v) {
+  const cur = v.currency || 'EUR', two = (a, b, wide) => b == null || b === '' ? null : h('div', { class: 'kv' + (wide ? ' w2' : '') }, h('span', {}, a), h('b', {}, txt(b)));
+  if (v.kind === 'invoice') {
+    const party = (t, p) => h('div', { class: 'party' }, h('div', { class: 'cap' }, t), h('b', {}, txt(p.name || '-')), h('div', {}, txt([p.street, [p.zip, p.city].filter(Boolean).join(' '), p.country].filter(Boolean).join(', '))),
+      h('div', {}, txt([p.ico ? tx(`IČO ${p.ico}`) : null, p.ic_dph ? tx(`IČ DPH ${p.ic_dph}`) : null].filter(Boolean).join(' · '))), p.peppol_id ? h('div', { class: 'hint' }, txt('Peppol ' + p.peppol_id)) : null);
+    const some = k => v.lines.some(l => l[k]);
+    return h('div', { class: 'sheet' },
+      h('div', { class: 'top' }, h('h3', {}, tx(v.type === 'credit_note' ? 'Dobropis' : 'Faktúra') + ' ' + (v.number || '')), h('span', { class: 'tag' }, 'elektronická faktúra')),
+      h('div', { class: 'cols' }, party('Dodávateľ', v.supplier || {}), party('Odberateľ', v.customer || {})),
+      h('div', { class: 'kvs' }, two('Vystavená', dsk(v.date_issue)), two('Dodanie', dsk(v.date_tax)), two('Splatnosť', dsk(v.date_due)), v.period && (v.period[0] || v.period[1]) ? two('Obdobie', v.period.map(dsk).join(' - ')) : null,
+        two('Variabilný symbol', v.vs), two('IBAN', v.iban, 1), two('BIC', v.bic), two('Úhrada', v.means ? tr(v.means) : null), two('Objednávka', v.order), two('Zmluva', v.contract), two('Referencia odberateľa', v.buyer_reference !== v.vs ? v.buyer_reference : null), two('Opravuje faktúru č.', v.billing_ref)),
+      v.note ? h('p', { class: 'pre' }, txt(v.note)) : null,
+      table([some('code') ? { k: 'code', t: 'Kód', raw: 1 } : null, { k: 'name', t: 'Položka', f: l => [txt(l.name), l.description && l.description !== l.name ? h('div', { class: 'hint' }, txt(l.description)) : null, l.note ? h('div', { class: 'hint' }, txt(l.note)) : null] },
+        { k: 'qty', t: 'Množstvo', num: 1, f: l => [Number(l.qty || 0).toLocaleString('sk-SK', { maximumFractionDigits: 4 }), ' ', UNIT[l.unit] ? tr(UNIT[l.unit]) : txt(l.unit || '')] }, { k: 'price', t: 'Cena za MJ', num: 1, f: l => Number(l.price || 0).toLocaleString('sk-SK', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) },
+        { k: 'base', t: 'Základ', num: 1 }, { k: 'rate', t: 'DPH %', num: 1, f: l => VCAT[l.tax_category] ? h('span', { title: VCAT[l.tax_category] }, `${l.rate || 0} (${l.tax_category})`) : `${l.rate || 0}` }].filter(Boolean), v.lines),
+      (v.allowances || []).length ? h('div', { class: 'kvs' }, v.allowances.map(a => two(a.reason || tr(a.charge ? 'Prirážka' : 'Zľava'), `${a.charge ? '' : '-'}${fmt(Math.abs(a.amount))} ${cur}`))) : null,
+      h('div', { class: 'foot' }, (v.vat || []).length ? table([{ k: 'rate', t: 'Sadzba', f: x => `${x.rate || 0} %` }, { k: 'base', t: 'Základ', num: 1 }, { k: 'vat', t: 'DPH', num: 1 }, v.vat.some(x => x.reason || VCAT[x.category]) ? { k: 'reason', t: 'Dôvod', f: x => x.reason ? txt(x.reason) : VCAT[x.category] || '' } : null].filter(Boolean), v.vat) : h('div'),
+        h('div', { class: 'sums' }, [['Základ spolu', v.total_net], ['DPH spolu', v.total_vat], ['Spolu s DPH', v.with_vat], ['Uhradené vopred', v.prepaid ? -v.prepaid : 0], ['Zaokrúhlenie', v.rounding]].filter(([, n], i) => i < 2 || n).map(([t, n]) => h('div', {}, h('span', {}, t), h('span', {}, fmt(n)))),
+          h('div', { class: 'pay' }, h('span', {}, v.total < 0 ? 'Na vrátenie' : 'Na úhradu'), h('span', {}, `${fmt(Math.abs(v.total))} ${cur}`)))),
+      v.terms ? h('p', { class: 'pre hint' }, txt(v.terms)) : null);
   }
-  const rd = (d.meta && d.meta.read) || {};
-  if (rd.type === 'contract' && d.status !== 'posted' && !contract)
-    box('zmluva sa neúčtuje. Ak z nej plynú splátky alebo nájom (úver, lízing, nájomná zmluva), zapíš ju do evidencie Zmluvy a kalendáre - nová zmluva založená odtiaľto si tento doklad pripojí; potom doklad vybav bez účtovania, príloha ostane v evidencii.',
-      btn('Založiť zmluvu s týmto dokladom', () => { S.schedPre = { doc_id: d.id, number: d.number }; closePane(); go('zmluvy'); }));
-  else if (d.kind === 'FP' && d.status !== 'posted' && /l[íi]zing|leasing|splátk|splatk|úver|uver/.test(txt))
-    box('doklad vyzerá ako splátka podľa zmluvy. Ak je zmluva v evidencii Zmluvy a kalendáre, spáruj ho so splátkou tam, aby sa nezaúčtoval dvakrát.', btn('Otvoriť Zmluvy a kalendáre', () => { closePane(); go('zmluvy'); }));
+  if (v.kind === 'statement') return h('div', { class: 'sheet' },
+    h('div', { class: 'top' }, h('h3', {}, tx('Bankový výpis') + (v.number ? ' ' + v.number : '')), h('span', { class: 'tag' }, 'camt.053')),
+    h('div', { class: 'kvs' }, two('Účet', v.iban, 1), two('Mena', cur), two('Začiatočný stav', v.opening == null ? null : fmt(v.opening)), two('Príjmy', fmt(v.income)), two('Výdavky', fmt(v.expense)), two('Konečný stav', v.closing == null ? null : fmt(v.closing))),
+    table([{ k: 'date', t: 'Dátum', f: r => dsk(r.date) }, { k: 'name', t: 'Protistrana a popis', f: r => [r.name ? h('b', {}, txt(r.name)) : null, r.text ? h('div', {}, txt(r.text)) : null, r.iban ? h('div', { class: 'hint' }, txt(r.iban)) : null] }, { k: 'vs', t: 'VS', raw: 1 },
+      { k: 'amount', t: 'Suma', num: 1, f: r => h('span', { style: r.amount < 0 ? 'color:var(--bad)' : '' }, fmt(r.amount)) }], v.rows));
+  if (v.kind === 'sheet') return h('div', { class: 'sheet' }, v.blocks.map(b => b.title ? h('h3', {}, txt(b.title)) : b.rows ? h('div', { class: 'scroll-x' }, h('table', { style: 'margin:8px 0' }, h('tbody', {}, b.rows.map(r => h('tr', {}, r.map(c => h('td', {}, txt(c)))))))) : h('p', { class: 'pre' }, txt(b.text))));
+  if (v.kind === 'text') return h('div', { class: 'sheet' }, v.why ? h('div', { class: 'warnbox' }, tx('Súbor sa nepodarilo zobraziť ako doklad, ukazuje sa jeho zdroj: '), txt(tr(v.why))) : null, h('pre', { class: 'src' }, txt(v.text)));
+  return h('div', { class: 'empty' }, v.why ? [tx('Prílohu sa nepodarilo zobraziť: '), txt(tr(v.why)), '. '] : null, 'Tento druh súboru sa v programe nezobrazuje - otvor ho v novom okne.');
+}
+// Obrázok (fotka bloku): klik zväčší na skutočnú veľkosť a späť, tlačidlo otočí o 90 stupňov
+function docImage(src) {
+  let deg = 0; const img = h('img', { class: 'prev', src, onclick: () => box.classList.toggle('zoom'), title: 'Klik zväčší alebo zmenší', onerror: () => box.replaceChildren(h('div', { class: 'empty' }, 'Obrázok sa v prehliadači nedá zobraziť - otvor ho v novom okne.')) }), box = h('div', { class: 'imgbox' }, img);
+  const turn = () => { deg = (deg + 90) % 360; img.style.transform = deg ? `rotate(${deg}deg)` : ''; const side = deg % 180; box.style.minHeight = side ? img.offsetWidth + 'px' : ''; img.style.marginTop = side ? Math.max(0, (img.offsetWidth - img.offsetHeight) / 2) + 'px' : ''; };
+  return { node: box, tools: [h('button', { class: 'sec', onclick: turn, title: 'Otočiť o 90 stupňov' }, 'Otočiť')] };
+}
+/* Doklad a jeho lišta. Vráti null, keď niet čo ukázať (interný doklad bez prílohy). */
+function docVisual(d, id) {
+  const base = `/api/v1${C('/documents/' + id)}`, name = d.file_name || '', mime = d.file_mime || '', open = u => h('a', { href: u, target: '_blank' }, 'Otvoriť v novom okne');
+  const frame = u => h('iframe', { class: 'prev', src: u + '#navpanes=0&view=FitH' });      // PDF bez pásu miniatúr, strana na šírku okna
+  const wrap = (body, ...tools) => h('div', { class: 'docbox' }, h('div', { class: 'bar doctools' }, tools), body);
+  if (d.file_path || (isClient() && name)) {
+    if (/pdf/.test(mime) || /\.pdf$/i.test(name)) return wrap(frame(base + '/file'), h('span', { class: 'hint', title: name }, txt(name)), h('span', { style: 'flex:1' }), open(base + '/file'));
+    if (/^image/.test(mime) || /\.(jpe?g|png|gif|webp|heic|heif|tiff?)$/i.test(name)) { const i = docImage(base + '/file' + (/hei[cf]|tif/i.test(mime + name) ? '?jpeg=1' : '')); return wrap(i.node, h('span', { class: 'hint', title: name }, txt(name)), h('span', { style: 'flex:1' }), i.tools, open(base + '/file')); }
+    const box = h('div', { class: 'docview' }, h('p', { class: 'hint' }, 'Načítava sa…')), seg = h('span', { class: 'seg' }), bar = [seg, h('span', { class: 'hint', title: name }, txt(name)), h('span', { style: 'flex:1' }), h('a', { href: base + '/file', target: '_blank' }, 'Stiahnuť súbor')];
+    (async () => { let v; try { v = await api('GET', C(`/documents/${id}/view`)); } catch (e) { box.replaceChildren(h('div', { class: 'empty' }, 'Doklad nemá prílohu')); return; }
+      if (v.kind === 'pdf') return box.replaceChildren(frame(base + '/file')); if (v.kind === 'image') return box.replaceChildren(docImage(base + '/file').node);
+      const tabs = [['Doklad', () => docSheet(v)], ...(v.files || []).map((f, n) => [f.mime === 'application/octet-stream' ? null : f.name, () => /pdf/.test(f.mime) ? frame(`${base}/attachment/${n}`) : docImage(`${base}/attachment/${n}`).node])];
+      if (['invoice', 'statement'].includes(v.kind)) tabs.push(['Zdroj XML', async () => docSheet(await api('GET', C(`/documents/${id}/view?source=1`)))]);
+      const show = async i => { [...seg.children].forEach((b, n) => b.classList.toggle('on', n === i)); box.replaceChildren(await tabs[i][1]()); };
+      const list = tabs.filter(t => t[0]); tabs.splice(0, tabs.length, ...list);
+      if (tabs.length > 1) tabs.forEach(([t], i) => seg.append(h('button', { onclick: () => show(i) }, i && t !== 'Zdroj XML' ? txt(t.length > 28 ? t.slice(0, 27) + '…' : t) : t))); else seg.remove();
+      show(0); })();
+    return wrap(box, bar);
+  }
+  if (['FV', 'ZV'].includes(d.kind) && d.meta && d.meta.invoice) return wrap(frame(base + '/invoice.pdf'), h('span', { class: 'hint' }, 'Faktúra vystavená v programe'), h('span', { style: 'flex:1' }), open(base + '/invoice.pdf'));
+  return null;
+}
+// Klient: elektronická faktúra alebo výpis v čitateľnej podobe cez celú obrazovku (Dokumenty, odkaz „zobraziť“)
+async function sheetOver(id) {
+  const old = $('#sheet'); if (old) old.remove();
+  const box = h('div', { id: 'sheet', role: 'dialog', tabindex: '-1', onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); box.remove(); } }, onclick: e => { if (e.target === box) box.remove(); } });
+  const v = await api('GET', C(`/documents/${id}/view`)); box.append(h('div', { class: 'in' }, h('div', { class: 'bar' }, h('span', { style: 'flex:1' }), h('button', { class: 'sec', onclick: () => box.remove() }, 'Zavrieť')), docSheet(v))); document.body.append(box); box.focus();
+}
+
+/* Do evidencií priamo od dokladu (27. 12. 2026): majetok, vozidlo, zmluva so splátkami. Návrh dáva čítanie dokladu alebo program (suggest.py),
+   účtovník ho doplní a založí jedným stlačením bez odchodu z dokladu; záznam sa k dokladu pripojí. Program sám nezakladá nič. */
+const EVID = {
+  asset: { t: 'Majetok', one: 'Karta majetku', view: 'majetok', btn: 'Založiť kartu majetku', open: id => vMajetok(id) },
+  vehicle: { t: 'Vozidlo', one: 'Vozidlo', view: 'vozidla', btn: 'Pridať vozidlo', open: () => vVozidla() },
+  schedule: { t: 'Zmluva', one: 'Zmluva', view: 'zmluvy', btn: 'Uložiť zmluvu', open: id => vZmluvy(id) } };
+function evidForm(d, s, done) {
+  const f = s.fields, F = {}, W = s.obj, no = v => v == null || v === '' ? '' : String(v).replace('.', ','), payer = !!S.L.company.vat_payer;
+  const inp = (k, t, o = {}) => h('label', { class: o.w ? 'w' + o.w : null, title: o.title || null }, t, F[k] = h('input', { value: o.num ? no(f[k]) : f[k] ?? o.def ?? '', style: o.num ? 'text-align:right' : null, list: o.list || null, placeholder: o.ph || null }));
+  const day = (k, t) => h('label', {}, t, F[k] = dateIn(f[k] || ''));
+  const sel = (k, t, opts, def, w) => h('label', { class: w ? 'w' + w : null }, t, F[k] = h('select', {}, opts.map(([v, l]) => h('option', { value: v, selected: String(f[k] ?? def ?? '') === String(v) }, l))));
+  const n = k => F[k].value.trim() === '' ? null : num(F[k].value), val = k => F[k].value.trim();
+  let grid, send, full = null;
+  if (W === 'asset') {
+    const YEARS = [2, 4, 6, 8, 12, 20, 40];
+    grid = [inp('name', 'Názov', { w: 2 }), inp('account', 'Účet', { list: 'dl-synt' }), day('date_in', 'Zaradené do užívania'), inp('cost', 'Obstarávacia cena', { num: 1 }),
+      sel('tax_group', 'Odpisová skupina', [['', 'podľa účtovníctva'], ...YEARS.map((y, g) => [g, `${g} (${y} r.)`])]), inp('acc_months', 'Účt. odpisovanie (mesiace)', { num: 1 })];
+    F.tax_group.onchange = () => { if (F.tax_group.value !== '') F.acc_months.value = 12 * YEARS[+F.tax_group.value]; };
+    send = async () => (await api('POST', C('/assets'), { name: val('name'), account: val('account') || '022', date_in: F.date_in.iso, cost: n('cost'), acc_months: n('acc_months'), tax_group: F.tax_group.value === '' ? null : +F.tax_group.value, tax_method: 'R', acc_start: 'same', tax_share: 100 })).asset.id;
+    full = () => { S.assetPre = { doc_id: d.id, name: val('name'), cost: val('cost'), date_in: F.date_in.iso, account: val('account'), acc_months: val('acc_months'), tax_group: F.tax_group.value }; closePane(); go('majetok'); };
+  } else if (W === 'vehicle') {
+    const CATS = ['M1', 'N1', 'N2', 'N3', 'M2', 'M3', 'L1e', 'L2e', 'L3e', 'L4e', 'L5e', 'L6e', 'L7e', 'O1', 'O2', 'O3', 'O4'];
+    grid = [inp('plate', 'EČV', { ph: 'BA123XY' }), inp('name', 'Vozidlo', { w: 2, ph: 'napr. Škoda Octavia' }),
+      payer ? sel('vat_pct', 'Odpočet DPH', [[100, '100 % - len podnikanie, s evidenciou jázd'], [50, '50 % - aj súkromne (§ 85n)'], [0, '0 % - bez odpočtu']], 50, 2) : null, sel('tax_pct', 'Daňovo uznané náklady', [[100, '100 % - len podnikanie'], [80, '80 % - paušál'], [0, '0 %']], 80, 2),
+      sel('dmv_cat', 'Kategória', [['', '- nevyplnené'], ...CATS.map(c => [c, c === 'M1' ? 'M1 - osobné' : c === 'N1' ? 'N1 - nákladné do 3,5 t' : c])]), day('dmv_first_reg', 'Prvá evidencia'), sel('dmv_fuel', 'Pohon', [['std', 'spaľovací'], ['el', 'len elektrina'], ['hyb', 'hybrid'], ['gas', 'CNG / LNG'], ['h2', 'vodík']], 'std'), inp('dmv_ccm', 'Objem cm³', { num: 1 }), inp('dmv_kw', 'Výkon kW', { num: 1 })];
+    if (payer) { let own = false; F.vat_pct.onchange = () => { own = true; };      // § 85n platí pre M1, L1e a L3e: predvoľba odpočtu ide s kategóriou, kým ju účtovník nezvolí sám
+      F.dmv_cat.addEventListener('change', () => { if (!own) F.vat_pct.value = !F.dmv_cat.value || ['M1', 'L1e', 'L3e'].includes(F.dmv_cat.value) ? '50' : '100'; }); }
+    send = async () => { const card = (d.links || []).find(l => l.obj === 'asset');
+      return (await api('POST', C('/vehicles'), { plate: val('plate'), name: val('name'), ...(payer ? { vat_pct: +F.vat_pct.value } : { vat_pct: 0 }), tax_pct: +F.tax_pct.value, dmv_cat: F.dmv_cat.value || null, dmv_first_reg: F.dmv_first_reg.iso || null, dmv_fuel: F.dmv_fuel.value, dmv_ccm: n('dmv_ccm'), dmv_kw: n('dmv_kw'), ...(f.vin ? { note: 'VIN ' + f.vin } : {}), ...(card ? { asset_id: card.obj_id } : {}) })).id; };
+  } else {
+    const collect = () => { const v = n('principal') || 0; return { kind: F.kind.value, name: val('name'), partner: val('partner'), contract_no: val('contract_no'), vs: val('vs'), start_date: F.start_date.iso || F.first_due.iso,
+      params: { principal: v, monthly: v, total: v, annual_rate: n('annual_rate') || 0, n: n('n') || 0, first_due: F.first_due.iso, down_payment: n('down_payment') || undefined, residual: n('residual') || undefined, vat_rate: n('vat_rate') || undefined, vat_on_installments: (n('vat_rate') || 0) > 0, vehicle: val('vehicle') || undefined } }; };
+    grid = [sel('kind', 'Druh', Object.entries(S.L.schedule_kinds)), inp('name', 'Názov', { w: 2 }), inp('partner', 'Partner', { w: 2, list: 'dl-partner' }), inp('contract_no', 'Číslo zmluvy'), inp('vs', 'VS splátok'), day('start_date', 'Začiatok'),
+      inp('principal', 'Istina / mesačné nájomné / suma na rozlíšenie', { num: 1, w: 2 }), inp('annual_rate', 'Úrok % p. a.', { num: 1 }), inp('n', 'Počet splátok', { num: 1 }), day('first_due', 'Prvá splátka'), inp('down_payment', 'Akontácia', { num: 1 }), inp('residual', 'Zostatková hodnota', { num: 1 }), inp('vat_rate', 'DPH % na splátkach', { num: 1 }), inp('vehicle', 'Vozidlo (EČV)', { list: 'dl-vehicle' })];
+    send = async () => { const x = collect(); if (!x.name) throw new InputError(tx('Chýba názov')); if (!x.params.first_due || !x.params.n) throw new InputError(tx('Doplň prvú splátku a počet splátok')); if (x.partner && !confirmNew({ partner: x.partner })) throw new InputError(tx('Zmena zrušená'));
+      const r = await api('POST', C('/schedules'), x); if (r.initial_doc_id) toast('Zmluva uložená, úvodné zaúčtovanie čaká ako návrh'); return r.id; };
+    full = () => { S.schedPre = { doc_id: d.id, number: d.number }; closePane(); go('zmluvy'); };
+  }
+  // zmluva sa neúčtuje: po zapísaní do evidencie sa doklad hneď vybaví, ak to účtovník nevypne
+  const settle = W === 'schedule' && (((d.meta || {}).read || {}).type === 'contract') && !['posted', 'settled'].includes(d.status) && !d.entries.length ? h('input', { type: 'checkbox', checked: !((d.meta || {}).read || {}).foreign }) : null;      // cudzia zmluva sa zápisom nevybaví sama
+  const save = async e => { const b = e.currentTarget; b.disabled = true;
+    try { const oid = await send(); await api('POST', C('/links'), { obj: W, obj_id: oid, doc_id: d.id });
+      if (settle && settle.checked) await api('POST', C(`/documents/${d.id}/settle`), { reason: tr('Zmluva je zapísaná v evidencii Zmluvy a kalendáre') });
+      toast(W === 'asset' ? 'Karta majetku založená a pripojená k dokladu' : W === 'vehicle' ? 'Vozidlo pridané a pripojené k dokladu' : 'Zmluva zapísaná a pripojená k dokladu'); await loadLookups(); nav(); await done(); }
+    catch (x) { b.disabled = false; if (x instanceof InputError) toast(x.message, true); else if (x.status === undefined) throw x; } };
+  return h('div', {}, s.why ? h('p', { class: 'why' }, s.source === 'ai' ? h('span', { class: 'tag', title: 'Údaje prečítal z dokladu model - over ich' }, 'ai') : null, ' ', s.source === 'ai' ? txt(s.why) : s.why) : null, s.note ? h('div', { class: 'warnbox' }, s.note) : null,
+    s.source === 'ai' && f.tax_group != null ? h('p', { class: 'hint' }, 'Odpisová skupina je návrh modelu - over ju podľa prílohy č. 1 zákona o dani z príjmov.') : null,
+    h('div', { class: 'fgrid' }, grid), settle ? h('label', { class: 'chk' }, settle, ' ', 'doklad hneď vybaviť bez účtovania') : null,
+    h('div', { class: 'bar', style: 'margin:0' }, h('button', { 'data-key': 'post', onclick: save }, EVID[W].btn), full ? h('button', { class: 'sec', onclick: full, title: 'Otvorí úplný formulár v evidencii s týmito údajmi' }, 'Všetky polia') : null,
+      s.source ? h('button', { class: 'sec', onclick: async () => { await api('POST', C(`/documents/${d.id}/suggest`), { obj: W }); await done(); }, title: 'Pri tomto doklade sa už nenavrhne' }, 'Nenavrhovať') : null));
+}
+function evidBox(d, reload) {
+  if (isClient()) return [];
+  const out = [], may = canPost() && ['FP', 'ID', 'PD', 'ZP'].includes(d.kind);
+  (d.links || []).forEach(l => { const E = EVID[l.obj]; out.push(h('div', { class: 'note next' }, h('b', {}, tx(E.one) + ': '), h('span', { class: 'link', onclick: () => { closePane(); S.view = E.view; location.hash = `${S.cid}/${E.view}`; nav(); E.open(l.obj_id); } }, txt(l.label)))); });
+  if (!may) return out;
+  (d.suggest_lost || []).forEach(x => out.push(h('p', { class: 'hint lost' }, x)));      // čo z návrhu modelu program nepoužil a prečo
+  const sug = d.suggest || [], line = s => { const f = s.fields; return [f.plate, f.name, f.cost ? fmt(f.cost) + ' €' : null, f.principal ? fmt(f.principal) + ' €' : null, f.n ? tx(`${f.n} splátok`) : null].filter(Boolean).join(' · '); };
+  sug.forEach(s => out.push(h('details', { class: 'card evid', open: sug.length === 1 && s.source === 'ai' }, h('summary', {}, h('span', { class: 'tag w' }, tx('Do evidencie: ') + tx(EVID[s.obj].t)), ' ', txt(line(s))), evidForm(d, s, reload))));
+  const slot = h('div');      // prázdny formulár na požiadanie: doklad patrí do evidencie, hoci to program nenavrhol
+  if (d.status !== 'settled') out.push(h('div', { class: 'bar evidadd' }, h('span', { class: 'hint' }, 'Zapísať do evidencie:'), Object.entries(EVID).map(([k, E]) => h('button', { class: 'sec', onclick: () => {
+    const base = { asset: { name: d.text || '', cost: null, date_in: d.date_tax || d.date_issue, account: '022' }, vehicle: { name: '' }, schedule: { name: d.text || '', partner: d.partner || '', start_date: d.date_issue } }[k];
+    slot.replaceChildren(h('div', { class: 'card evid' }, h('b', {}, E.one), evidForm(d, { obj: k, fields: base }, reload))); const i = slot.querySelector('input'); if (i) i.focus(); } }, E.t))), slot);
   return out;
+}
+
+/* Zdôvodnenie návrhu v plnom znení a upozornenia (POZOR, kontroly importu miezd, riadky výpisu na overenie) každé vo vlastnom rámčeku. */
+function noteParts(d) {
+  let note = d.ai_note || ''; const warns = [];
+  ((d.meta && d.meta.payroll && d.meta.payroll.warnings) || []).forEach(w => { note = note.replace('. ' + w, ''); warns.push(w); });
+  const i = note.indexOf(' | POZOR: '); if (i >= 0) { warns.push(...note.slice(i + 10).split('; ')); note = note.slice(0, i); }
+  const parts = note.split(/; POZOR: /); note = parts.shift(); warns.push(...parts);
+  if (d.status !== 'posted') ((d.meta && d.meta.bank_notes) || []).forEach(w => warns.push(w));      // riadky výpisu na overenie (bank.import_statement)
+  const m = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(note);
+  const inReg = (d.links || []).some(l => l.obj === 'vehicle') || (d.entries || []).some(e => e.vehicle);      // vozidlo je medzitým v evidencii: upozornenie, že v nej nie je, už neplatí
+  return { engine: m ? m[1] : null, text: (m ? m[2] : note).trim(), warns: [...new Set(warns.map(w => w.replace(/^POZOR: /, '').trim()).filter(w => w && !(inReg && /^(osobné auto nie je v evidencii vozidiel|kategória vozidla na doklade nie je)/.test(w))))] };
+}
+const warnBoxes = d => [...noteParts(d).warns, ...(d.car && d.car.warn ? [d.car.warn] : []), ...((d.car || {}).hints || [])].map(w => h('div', { class: 'warnbox' }, w));
+/* Vozidlo z evidencie má iný režim, než s akým sú riadky navrhnuté (cars.state): program ponúkne prepočet, sám nič nezmení. */
+function carBox(d, run) {
+  const r = d.car && d.car.recalc; if (!r || isClient() || myRole() === 'readonly') return null;
+  const vat = !!S.L.company.vat_payer, sums = [vat && r.now !== r.new ? tx(`odpočítaná DPH ${fmt(r.now)} → ${fmt(r.new)}`) : null, r.pp_now !== r.pp_new ? tx(`nedaňová časť ${fmt(r.pp_now)} → ${fmt(r.pp_new)}`) : null].filter(Boolean).join(', ');
+  return h('div', { class: 'note next', id: 'car-recalc' }, h('span', {}, r.same ? tx(`Riadky ešte nie sú priradené k vozidlu ${r.plate}.`) : tx(`Vozidlo ${r.plate} má v evidencii iný režim, než s akým sú riadky navrhnuté.`) + (sums ? ' ' + tx('Po prepočte:') + ' ' + sums + '.' : '')), ' ',
+    h('button', { class: r.same ? 'sec' : '', id: 'btn-car', title: 'Nahradí riadky vozidla podľa jeho režimu v evidencii; pôvodné riadky sa dajú vrátiť', onclick: run }, r.same ? 'Priradiť riadky k vozidlu' : 'Prepočítať riadky'));
+}
+function noteBox(d) {
+  const n = noteParts(d); if (!n.text) return null;
+  const rules = !n.engine || /^(pravidlá|program)/.test(n.engine), stmt = /^Spárované/.test(n.text), whole = stmt || !rules ? tr(n.text) : n.text, part = rules && !stmt ? x => x : txt;        // poznámka výpisu má preklad celá, návrh pravidiel po bodoch, text modelu žiadny
+  const items = whole.split(rules ? /; (?=\S)/ : /\n+/).map(x => x.trim()).filter(Boolean);
+  const old = !rules && n.text.length === 500;       // staršia verzia programu ukladala z odpovede modelu len prvých 500 znakov
+  return h('div', { class: 'why-box' }, h('div', { class: 'cap' }, h('b', {}, d.ai_conf != null ? 'Zdôvodnenie návrhu' : 'Poznámka'), n.engine ? h('span', { class: 'hint' }, txt(rules ? tr(n.engine) : 'model ' + n.engine)) : null),
+    items.length > 1 ? h('ul', {}, items.map(x => h('li', {}, part(x)))) : h('p', {}, part(items[0])),
+    old ? h('p', { class: 'hint' }, 'Staršia verzia programu uložila len začiatok zdôvodnenia. Celé ho dá Navrhnúť znova.') : null);
 }
 
 // Doklady pripojené ku karte majetku alebo k zmluve: zoznam s otvorením dokladu, odpojenie a pripojenie podľa interného čísla dokladu.
@@ -857,17 +998,31 @@ async function linkBox(obj, objId) {
   return box;
 }
 
-function noteBox(d) {
-  let note = d.ai_note || ''; const warns = [];
-  ((d.meta && d.meta.payroll && d.meta.payroll.warnings) || []).forEach(w => { note = note.replace('. ' + w, ''); warns.push(w); });
-  const i = note.indexOf(' | POZOR: '); if (i >= 0) { warns.push(...note.slice(i + 10).split('; ')); note = note.slice(0, i); }
-  if (d.status !== 'posted') ((d.meta && d.meta.bank_notes) || []).forEach(w => warns.push(w));      // riadky výpisu na overenie (bank.import_statement)
-  return [note ? h('div', { class: 'note' }, h('b', {}, d.ai_conf != null ? 'Návrh: ' : 'Poznámka: '), note) : null, warns.map(w => h('div', { class: 'warnbox' }, w))];
-}
 // doklad z pošty: iniciály odosielateľa z časti adresy pred zavináčom (eva.novakova@ -> EN, eva@ -> EV), nie "PE" zo slova pošta
 const mailInitials = a => { const w = (a.split('@')[0] || '').split(/[._+-]+/).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '?').slice(0, 2)).toUpperCase(); };
 const altDigit = e => (/^(?:Digit|Numpad)(\d)$/.exec(e.code || '') || [])[1] || (/^\d$/.test(e.key) ? e.key : '');
-function closePane() { S.docId = null; $('#pane').classList.remove('open'); $('#pane').innerHTML = ''; $('#wrap').classList.remove('paned', 'wide'); document.querySelectorAll('#dok tr.sel').forEach(tr => tr.classList.remove('sel')); }
+function closePane() { S.small = false; const id = S.docId, big = $('#wrap').classList.contains('docs'); S.docId = S.rowUndo = null; $('#pane').classList.remove('open'); $('#pane').innerHTML = ''; $('#wrap').classList.remove('paned', 'docs', 'nodoc'); document.querySelectorAll('#dok tr.sel').forEach(tr => tr.classList.remove('sel'));
+  jbarFit();
+  if (big) { const row = document.querySelector(`#dok tr[data-doc="${id}"]`); if (row) { row.focus(); row.scrollIntoView({ block: 'nearest' }); } } }      // späť v zozname na riadku dokladu
+/* Rozloženie dokladu (27. 12. 2026): v Dokladoch je doklad veľký vľavo a účtovanie vpravo cez celé okno, zoznam sa schová; na ostatných obrazovkách
+   (Denník, Saldokonto) ostáva doklad v paneli vpravo. Prepínač v hlavičke dokladu si pamätá voľbu pre obe miesta zvlášť, hranicu možno posunúť myšou. */
+const bigKey = () => S.view === 'doklady' ? 'docBig' : 'docBigElse';
+const paneAside = () => { S.small = true; placePane(); };        // formulár na obrazovke (faktúra, prijatá faktúra, doklad): otvorený doklad ustúpi do panela vedľa neho
+const docBig = () => !isClient() && !S.small && innerWidth > 1100 && !dirtyForm($('#main')) && (localStorage[bigKey()] ?? (S.view === 'doklady' ? '1' : '0')) === '1';
+function placePane() {
+  const p = $('#pane'), w = $('#wrap'); if (!p.classList.contains('open')) return;
+  const big = docBig(), more = p.querySelector('.pane-more'), head = p.querySelector('.pane-head'), body = p.querySelector('.pane-body');
+  w.classList.toggle('docs', big); w.classList.toggle('nodoc', big && !p.querySelector('.docbox'));
+  if (more && head && body) (big ? head : body).append(more);      // údaje a karty dokladu: pri veľkom doklade pod riadkami, v paneli pod dokladom (presun nenačíta PDF znova)
+  if (localStorage.docW) p.style.setProperty('--docw', localStorage.docW + '%');
+  const t = p.querySelector('#btn-big'); if (t) { t.textContent = tr(big ? 'Doklad do panela' : 'Veľký doklad'); }
+  const back = p.querySelector('#btn-back'); if (back) back.style.display = big ? '' : 'none';
+  jbarFit();
+}
+const jbarFit = () => { const j = $('#main .jbar'); if (j && j.offsetHeight) $('#main').style.setProperty('--jbar', j.offsetHeight + 'px'); };      // lišta denníka sa pri otvorenom paneli zalomí: hlavička tabuľky ostáva pod ňou
+const splitter = () => h('div', { class: 'pane-split', title: 'Potiahnutím zmeníš šírku dokladu', onpointerdown: e => { const el = e.currentTarget, p = $('#pane'); el.setPointerCapture(e.pointerId); p.classList.add('drag');
+  el.onpointermove = x => { const r = p.getBoundingClientRect(), v = Math.min(75, Math.max(30, 100 * (x.clientX - r.left) / r.width)); localStorage.docW = v.toFixed(1); p.style.setProperty('--docw', localStorage.docW + '%'); };
+  el.onpointerup = el.onpointercancel = () => { el.onpointermove = null; p.classList.remove('drag'); }; } });
 // Poradie dokladov na obrazovke Doklady (S.docOrder): Alt+šípka dole/hore otvorí ďalší alebo predchádzajúci, po schválení sa otvorí ďalší na spracovanie.
 async function nextPending(after) {
   const list = await api('GET', C('/documents?status=inbox,proposed')), order = S.docOrder || [], i = order.indexOf(after);
@@ -879,9 +1034,9 @@ function stepDoc(dir) {
   if (to != null) openDoc(to);
 }
 async function openDoc(id) {
-  S.docId = id;
+  S.docId = id; S.small = false;
   const d = await api('GET', C('/documents/' + id));
-  const p = $('#pane'); p.innerHTML = ''; p.classList.add('open'); $('#wrap').classList.add('paned'); $('#wrap').classList.toggle('wide', !!S.wide);
+  const p = $('#pane'); p.innerHTML = ''; p.classList.add('open'); $('#wrap').classList.add('paned'); if (S.rowUndo && S.rowUndo.doc !== id) S.rowUndo = null;
   document.querySelectorAll('tr[data-doc]').forEach(tr => tr.classList.toggle('sel', +tr.dataset.doc === id));
   const st = { inbox: ['na spracovanie', ''], proposed: ['návrh - čaká na schválenie', 'w'], posted: ['zaúčtovaný', 'ok'], settled: ['vybavený bez účtovania', ''] }[d.status];
   const open = !['posted', 'settled'].includes(d.status), sett = (d.meta && d.meta.settled) || null;
@@ -895,11 +1050,6 @@ async function openDoc(id) {
     const nxt = path === '/post' ? await nextPending(id) : null;      // po schválení sa otvorí ďalší doklad na spracovanie
     toast(path === '/post' ? tx(`Zaúčtovaný ${d.number}`) + (nxt ? '' : tx(' - žiadny ďalší doklad na spracovanie')) : 'Hotovo');
     await openDoc(nxt || id); if (S.view !== 'doklady') go(S.view); else vDoklady(); };
-  let prev = null;
-  const fileUrl = `/api/v1${C('/documents/' + id + '/file')}`;
-  // PDF bez pásu miniatúr, strana na šírku okna (parametre prehliadača PDF v Chrome a Edge); zväčšenie okna drží tlačidlo Zväčšiť prílohu
-  if (d.file_path && /pdf/.test(d.file_mime)) prev = h('iframe', { class: 'prev', src: fileUrl + '#navpanes=0&view=FitH' });
-  else if (d.file_path && /^image/.test(d.file_mime)) prev = h('img', { class: 'prev', src: fileUrl });
   const m = d.meta || {}, inv = ['FV', 'ZV'].includes(d.kind) && m.invoice, gone = d.ipostar && d.ipostar.locked;       // gone = faktúra je u odberateľa, menia sa len účty riadkov
   // oprava hlavičky po založení: partner, číslo, VS, dátumy, text, pri návrhu aj suma; riadky idú s hlavičkou (aj obdobie DPH)
   const outsideFv = d.kind === 'FV' && !!m.external, corrNo = (m.corrects && m.corrects.number) || (m.read && m.read.credit_of && (m.read.credit_of.ext_number || m.read.credit_of.number)) || '';
@@ -951,27 +1101,68 @@ async function openDoc(id) {
   const payRows = t => { if (!payDoc) return t;
     [...t.tBodies[0].rows].forEach((tr, n) => { const r = d.entries[n];
       tr.after(h('tr', { class: tr.className + ' sub' }, h('td', {}), h('td', { colspan: tr.cells.length - 1, style: 'padding-top:0' }, h('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
-        editable ? [cell(r, 'partner', '90px;flex:1 1 90px', 'dl-partner'), cell(r, 'ref', '78px')] : h('span', { class: 'hint' }, [r.partner, r.ref ? 'VS ' + r.ref : null].filter(Boolean).join(' · ')),
+        editable ? [cell(r, 'partner', '90px;flex:1 1 90px', 'dl-partner'), cell(r, 'ref', '88px')] : h('span', { class: 'hint' }, [r.partner, r.ref ? 'VS ' + r.ref : null].filter(Boolean).join(' · ')),
         pairBox[r.id] = h('span', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' }, pairCell(r)))))); [...tr.cells].forEach(c => { c.style.borderBottom = '0'; }); });
     return t; };
   const pairRefresh = async () => { const f = await api('GET', C('/documents/' + id)); for (const e of f.entries) { const r = d.entries.find(x => x.id === e.id), b = pairBox[e.id]; if (r && b) { r.pair = e.pair; r.partner_id = e.partner_id; b.replaceChildren(...[].concat(pairCell(r) || []).flat().filter(Boolean)); } } };
-  const cell = (r, k, w, list) => !editable ? (k === 'vat_code' ? (r.vat_code ? `${r.vat_code} ${r.vat_part || ''}` : '') : r[k] ?? '') : h('input', { value: r[k] ?? '', list: list || null, 'data-k': k, placeholder: k === 'partner' ? 'partner' : k === 'ref' ? 'VS' : null, class: 'cell' + (k === 'text' || k === 'partner' ? '' : ' acct'), style: `width:${w}` + (k === 'text' ? ';min-width:150px' : ''),
+  // riadky sa v náhľade aj pridávajú a mažú; pri výpise nie (riadky dáva banka) a pri faktúre vystavenej v programe tiež nie (riadky dáva jej formulár)
+  const rowsOpen = editable && ['inbox', 'proposed'].includes(d.status) && !isClient() && myRole() !== 'readonly' && !(m.invoice && !m.external) && !['BV', 'EK'].includes(d.kind) && !['uzavierka', 'asset'].includes(d.source);
+  const cell = (r, k, w, list) => !editable || (k === 'amount' && (r.currency || !rowsOpen)) ? (k === 'vat_code' ? (r.vat_code ? `${r.vat_code} ${r.vat_part || ''}` : '') : k === 'amount' ? fmt(r.amount) : r[k] ?? '') : h('input', { value: k === 'amount' ? fmt(r.amount) : r[k] ?? '', list: list || null, 'data-k': k, placeholder: k === 'partner' ? 'partner' : k === 'ref' ? 'VS' : null, class: 'cell' + (k === 'text' || k === 'partner' ? '' : k === 'amount' ? ' amt' : ' acct'), style: `width:${w}` + '',
     title: k === 'vat_code' && r.vat_part ? tx(`časť ${r.vat_part}`) : k === 'text' ? (r.text || null) : k === 'partner' ? (r.partner || null) : null,
+    onmouseleave: e => e.target.classList.remove('left'), onfocus: e => e.target.classList.remove('left'),
     // odmietnutá oprava ostáva v poli tak, ako bola napísaná, pole je červené s dôvodom v bubline a doklad sa nedá schváliť, kým ju používateľ neopraví alebo nevráti (Esc)
-    onchange: e => { const i = e.target, bad = why => { i.classList.toggle('bad', !!why); i.title = why || (k === 'text' || k === 'partner' ? i.value : ''); }; let v; try { v = k === 'vat_code' ? (vatCanon(i.value) || null) : i.value.trim(); } catch (err) { toast(err.message, true); bad(err.message); return; }
+    onchange: e => { if (e.target._dead) return; const i = e.target, bad = why => { i.classList.toggle('bad', !!why); i.title = why || (k === 'text' || k === 'partner' ? i.value : ''); }; let v; try { v = k === 'vat_code' ? (vatCanon(i.value) || null) : k === 'amount' ? money(i.value) : i.value.trim(); if (k === 'amount' && !v) throw new InputError(tx('Suma riadku nesmie byť nulová')); } catch (err) { toast(err.message, true); bad(err.message); return; }
       if ((v ?? '') === (r[k] ?? '')) { bad(''); return; }
       if (k === 'partner' && v && !confirmNew({ partner: v })) { i.value = r[k] ?? ''; bad(''); p._declined = Date.now(); return; }
-      const job = patchRow(r, { [k]: v }).then(async saved => { if (k === 'ref') v = saved.ref; r[k] = v; bad(''); i.value = v ?? ''; i.classList.add('saved'); setTimeout(() => i.classList.remove('saved'), 900);
+      const job = patchRow(r, { [k]: v }).then(async saved => { if (k === 'ref') v = saved.ref; r[k] = v; bad(''); i.value = k === 'amount' ? fmt(v) : v ?? ''; checkSum(); i.classList.add('saved'); setTimeout(() => i.classList.remove('saved'), 900);
         if (payDoc && ['partner', 'ref', 'md', 'd'].includes(k)) { if (k === 'partner') await loadLookups(); await pairRefresh(); } }, err => { if (err instanceof InputError) toast(err.message, true); bad(tr(err.message) || tx('Zmena sa neuložila')); }).finally(() => saving.delete(job));
       saving.add(job); },
-    onkeydown: e => { if (e.key === 'Enter' && !e.ctrlKey) { e.preventDefault(); let nx = e.target.closest('tr').nextElementSibling; while (nx && !nx.querySelector(`[data-k=${k}]`)) nx = nx.nextElementSibling; (nx && nx.querySelector(`[data-k=${k}]`) || e.target).focus(); if (!nx) e.target.blur(); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.target.value = r[k] ?? ''; e.target.classList.remove('bad'); e.target.blur(); } } });
-  const drawRows = () => d.entries.length ? payRows(table([{ k: 'date', t: 'Dátum', f: r => dsk(r.date) },
+    onkeydown: e => { if (e.key === 'Enter' && !e.ctrlKey) { e.preventDefault(); e.target.classList.add('left'); let nx = e.target.closest('tr').nextElementSibling; while (nx && !nx.querySelector(`[data-k=${k}]`)) nx = nx.nextElementSibling; (nx && nx.querySelector(`[data-k=${k}]`) || e.target).focus(); if (!nx) e.target.blur(); }
+      else if (e.key === 'Delete' && e.ctrlKey && rowsOpen) { e.preventDefault(); e.target._dead = 1; delRow(r); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.target.value = k === 'amount' ? fmt(r.amount) : r[k] ?? ''; e.target.classList.remove('bad'); e.target.blur(); } } });
+  // kontrola súčtu faktúry: riadky na 321 (311) proti sume dokladu, priebežne pri každej zmene
+  const sumBox = h('span', { id: 'row-sum' }), side = d.kind === 'FP' ? '321' : '311', bal = () => Math.round(100 * d.entries.reduce((x, r) => x + (r.amount || 0) * ((r.d || '').startsWith(side) ? 1 : 0) - (r.amount || 0) * ((r.md || '').startsWith(side) ? 1 : 0), 0) * (side === '321' ? 1 : -1)) / 100;
+  const missing = () => ['FP', 'FV'].includes(d.kind) && d.total && (d.currency || 'EUR') === 'EUR' ? Math.round(100 * (d.total - bal())) / 100 : null;
+  const checkSum = () => { const x = missing(); sumBox.replaceChildren(); if (x == null || (!d.entries.length && !rowsOpen)) return;
+    sumBox.append(h('span', { class: 'tag ' + (Math.abs(x) < 0.005 ? 'ok' : 'w') }, Math.abs(x) < 0.005 ? tx('riadky sedia so sumou dokladu') : tx(`riadky ${fmt(bal())}, doklad ${fmt(d.total)}, rozdiel ${fmt(x)}`))); };
+  const reloadDoc = async () => { nav(); await openDoc(id); if (S.view === 'dennik') vDennik(); else if (S.view === 'doklady') vDoklady(); };
+  const undo = (label, fn) => { S.rowUndo = { doc: id, label, fn }; };
+  const back = r => Object.fromEntries(['date', 'text', 'md', 'd', 'amount', 'partner_id', 'center_id', 'project_id', 'vat_code', 'vat_part', 'vat_period', 'vat_country', 'vat_rate', 'vat_base', 'pp', 'op', 'dppo_note', 'dppo_row', 'ref', 'ref_d', 'vehicle_id', 'currency', 'fc_amount', 'fx_rate', 'fx_of'].map(k => [k, r[k]]));
+  const setRows = async rows => { const x = await api('PUT', C(`/documents/${id}/entries`), { entries: rows }, false, seen()); d.ver = x.ver; return x; };
+  const delRow = async r => { await Promise.all([...saving]); await api('DELETE', C('/entries/' + r.id), undefined, false, seen({ ver: r.ver, doc: d.ver }));
+    undo(tx(`Riadok ${r.md} / ${r.d} ${fmt(r.amount)} je zmazaný.`), async () => { await api('POST', C('/entries'), { ...back(r), doc_id: id, force: true, other_year: true }); }); await reloadDoc(); };
+  const delAll = async () => { const old = d.entries.map(back); await Promise.all([...saving]); await setRows([]); undo(tx(`Vymazané riadky návrhu: ${old.length}.`), () => setRows(old)); await reloadDoc(); };
+  const undoBar = () => S.rowUndo && S.rowUndo.doc === id ? h('div', { class: 'undo', id: 'row-undo' }, h('span', {}, S.rowUndo.label), S.rowUndo.fn ? h('button', { class: 'sec', onclick: async e => { e.target.disabled = true; const u = S.rowUndo; S.rowUndo = null; await u.fn(); await reloadDoc(); } }, S.rowUndo.back || 'Vrátiť späť') : null) : null;
+  // nový riadok: Enter uloží a kurzor ostáva v ďalšom prázdnom. Pri faktúre sa k základu s kódom DPH doplní aj riadok dane.
+  const newRow = () => { const N = {}, first = d.entries[0] || {}, inv2 = ['FP', 'FV'].includes(d.kind); let auto = false;
+    const ni = (k, o = {}) => N[k] = h('input', { value: o.v ?? '', 'data-n': k, list: o.list || null, placeholder: o.ph || null, title: o.title || null, class: o.cls || '', onkeydown: async e => { if (e.key === 'Enter' && !e.ctrlKey) { e.preventDefault(); e.stopPropagation(); await add(); } else if (e.key === 'Escape') { e.stopPropagation(); e.target.value = ''; e.target.blur(); } } });
+    const add = async () => { let body;
+      try { const code = vatCanon(N.vat.value) || null, c2 = code && S.L.vat_codes.find(x => x.code === code); let amount = money(N.amount.value), tax;
+        if (!N.md.value.trim() || !N.d.value.trim()) { (N.md.value.trim() ? N.d : N.md).focus(); return toast('Doplň účty MD a D', true); }
+        if (!amount) { N.amount.focus(); return toast('Doplň sumu riadka', true); }
+        if (auto && inv2 && c2 && c2.rate && ['in', 'out'].includes(c2.side)) { const all = amount; amount = Math.round(100 * all / (1 + c2.rate / 100)) / 100; tax = Math.round(100 * (all - amount)) / 100; }      // ponúknutá suma je s daňou: základ sa z nej vypočíta a daň je zvyšok, aby spolu dali presne ju
+        body = { doc_id: id, date: first.date || d.date_tax || d.date_issue, text: N.text.value.trim() || d.text || '', md: N.md.value.trim(), d: N.d.value.trim(), amount, vat_code: code, partner_id: d.partner_id || first.partner_id || null, ref: first.ref || d.vs || null, with_vat: inv2 && !!code, ...(tax ? { vat_amount: tax } : {}) };
+      } catch (x) { return toast(x.message, true); }
+      const n0 = d.entries.length; await Promise.all([...saving]); await apiAsk('POST', C('/entries'), body, { reload: () => openDoc(id) }); S.rowUndo = null; S.rowNew = true; await reloadDoc();
+      const n1 = $('#pane').querySelectorAll('#pane-rows tr.rw').length; toast(n1 - n0 > 1 ? 'Riadok aj riadok DPH pridané' : 'Riadok pridaný'); };
+    const row = h('tr', { class: 'new', id: 'row-new' }, h('td', { colspan: 2 }, ni('text', { ph: 'nový riadok: text' })), h('td', {}, ni('md', { list: 'dl-acct', v: d.kind === 'FV' ? '311' : '', ph: 'MD', cls: 'acct' })), h('td', {}, ni('d', { list: 'dl-acct', v: d.kind === 'FP' ? '321' : '', ph: 'D', cls: 'acct' })),
+      h('td', {}, ni('amount', { ph: 'suma', cls: 'amt' })), h('td', {}, ni('vat', { list: 'dl-vat', ph: 'DPH' })), h('td', { class: 'x' }, h('span', { class: 'link', title: 'Pridať riadok (Enter)', onclick: () => add() }, '+')));
+    N.amount.onfocus = () => { const x = missing(); if (!N.amount.value && x > 0.004) { N.amount.value = fmt(x); auto = true; N.amount.select(); } }; N.amount.oninput = () => { auto = false; };
+    if (S.rowNew) { S.rowNew = null; setTimeout(() => { if (N.md.isConnected) (d.kind === 'FV' ? N.d : N.md).focus(); }, 30); }
+    return row; };
+  const drawRows = () => { checkSum(); const t = d.entries.length || rowsOpen ? rowsTable() : h('p', { class: 'hint' }, 'Doklad zatiaľ nemá riadky denníka.');
+    if (d.entries.length || rowsOpen) { t.id = 'pane-rows'; const W = { 'Dátum': 74, MD: 56, D: 56, Suma: 84, DPH: 56, '': 26, 'Str.': 46, PP: 64 }; [...t.tHead.rows[0].cells].forEach((c, i) => { const w = W[COLT[i]]; if (w) c.style.width = w + 'px'; }); if (rowsOpen) t.tBodies[0].append(newRow()); }
+    return h('div', {}, h('div', { class: 'scroll-x' }, t), h('div', { class: 'bar rowbar' }, sumBox, h('span', { style: 'flex:1' }),
+      rowsOpen && d.entries.length > 1 ? h('button', { class: 'sec', id: 'btn-delall', title: 'Zmaže všetky navrhnuté riadky; doklad ostane na spracovanie a riadky sa dajú vrátiť', onclick: delAll }, 'Vymazať návrh') : null), undoBar()); };
+  let COLT = [];
+  const rowsTable = () => { const cols = [{ k: 'date', t: 'Dátum', f: r => dsk(r.date) },
       { k: 'text', t: 'Text', f: r => cell(r, 'text', '100%') },
-      { k: 'md', t: 'MD', cls: 'acct', f: r => cell(r, 'md', '58px', 'dl-acct') }, { k: 'd', t: 'D', cls: 'acct', f: r => cell(r, 'd', '58px', 'dl-acct') }, { k: 'amount', t: 'Suma', num: 1 },
-      d.entries.some(r => r.center || r.project) ? { k: 'center', t: 'Str.', f: r => [r.center, r.project].filter(Boolean).join(' / ') } : null, { k: 'vat_code', t: 'DPH', f: r => cell(r, 'vat_code', '58px', 'dl-vat') },
-      d.entries.some(r => r.pp) ? { k: 'pp', t: 'PP', num: 1, f: r => r.pp ? fmt(r.pp) : '' } : null].filter(Boolean),
-      d.entries, { rowClass: r => r.status === 'draft' ? 'draft' : '' })) : h('p', { class: 'hint' }, 'Doklad zatiaľ nemá riadky denníka.');
+      { k: 'md', t: 'MD', cls: 'acct', f: r => cell(r, 'md', '58px', 'dl-acct') }, { k: 'd', t: 'D', cls: 'acct', f: r => cell(r, 'd', '58px', 'dl-acct') }, { k: 'amount', t: 'Suma', num: 1, f: r => cell(r, 'amount', '82px') },
+      { k: 'vat_code', t: 'DPH', f: r => cell(r, 'vat_code', '58px', 'dl-vat') },
+      rowsOpen ? { k: 'x', t: '', cls: 'x', f: r => h('span', { class: 'link', title: 'Zmazať riadok (Ctrl+Delete)', onclick: () => delRow(r) }, '×') } : null,
+      d.entries.some(r => r.center || r.project) ? { k: 'center', t: 'Str.', f: r => [r.center, r.project].filter(Boolean).join(' / ') } : null,
+      d.entries.some(r => r.pp) ? { k: 'pp', t: 'PP', num: 1, f: r => r.pp ? fmt(r.pp) : '' } : null].filter(Boolean);
+      COLT = cols.map(c => c.t); return payRows(table(cols, d.entries, { rowClass: r => (r.status === 'draft' ? 'draft' : '') + ' rw' })); };
   // zmena riadka v denníku vedľa otvoreného náhľadu: náhľad si riadky načíta znova, aby sa schvaľovalo to, čo ukazuje (príloha sa neprekresľuje)
   const rowsBox = h('div', {}, drawRows());
   S.paneRows = async docId => {
@@ -986,9 +1177,23 @@ async function openDoc(id) {
   const asIssued = d.status === 'inbox' && !d.entries.length && !isClient() && ['FP', 'PD'].includes(d.kind) && d.file_name && (rd.issued ? ['invoice', 'credit_note'].includes(rd.type) : !rd.type || ['invoice', 'credit_note', 'other'].includes(rd.type));
   const headSum = h('div', { style: 'margin:8px 0' }, [d.partner, d.ext_number ? tx(`č. ${d.ext_number}`) : null, d.vs && d.vs !== d.ext_number ? `VS ${d.vs}` : null, d.date_tax ? tx(`dodanie ${dsk(d.date_tax)}`) : null,
     d.date_due ? tx(`splatnosť ${dsk(d.date_due)}`) : null, corrNo ? tx(`opravuje faktúru č. ${corrNo}`) : null, d.total ? `${fmt(d.total)} ${d.currency}` : null, d.vat_period ? tx(`odpočet DPH ${d.vat_period.slice(5)}/${d.vat_period.slice(0, 4)}`) : null].filter(Boolean).join(' · '));
-  p.append(h('div', { class: 'pane-head' },
-    h('div', { class: 'bar' }, h('h2', { style: 'margin:0;flex:1' }, `${tr(S.L.kinds[d.kind] || d.kind)} ${d.number}`), confTag(d.ai_conf), h('span', { class: 'tag ' + st[1] }, st[0]), h('button', { class: 'sec', onclick: closePane }, 'Zavrieť')),
-    h('div', { class: 'bar', style: 'margin-top:8px' },
+  const order = S.docOrder || [], at = order.indexOf(id), visual = docVisual(d, id);
+  // návrh znova: čo sa stalo, sa povie pri riadkoch (aj keď vyšlo to isté) a pôvodné riadky sa dajú vrátiť
+  const propose = async e => { const b = e.currentTarget, old = d.entries.map(back); b.disabled = true; b.textContent = tx('Navrhuje sa…'); await Promise.all([...saving]);
+    let r; try { r = await api('POST', C(`/documents/${id}/propose`), undefined, false, seen()); } catch (x) { b.disabled = false; b.textContent = tr(old.length ? 'Navrhnúť znova' : 'Navrhnúť predkontáciu'); return; }
+    const q = r.proposal || {}, rules = /^pravidlá/.test(q.engine || '');
+    if (q.same) undo(tx('Nový návrh vyšiel rovnako ako doterajšie riadky.') + ' ' + tx(rules ? 'Navrhli ho pravidlá a história partnera. Riadky oprav priamo tu, alebo ich vymaž a zapíš vlastné.' : 'Navrhol ho model. Riadky oprav priamo tu, alebo ich vymaž a zapíš vlastné.'), null);
+    else if (old.length) { undo(tx(`Nový návrh nahradil riadky: predtým ${q.before}, teraz ${q.after}.`), async () => { const x = await api('GET', C('/documents/' + id)); d.ver = x.ver; await setRows(old); }); S.rowUndo.back = 'Vrátiť pôvodné riadky'; }
+    else toast('Návrh je pripravený'); await reloadDoc(); };
+  const recalcCar = async e => { const b = e.currentTarget, old = d.entries.map(back); b.disabled = true; await Promise.all([...saving]);
+    try { await api('POST', C(`/documents/${id}/vehicle-rows`), { vehicle_id: d.car.recalc.vehicle_id }, false, seen()); } catch (err) { b.disabled = false; return; }
+    undo(tx(`Riadky sú prepočítané podľa vozidla ${d.car.recalc.plate}.`), async () => { const now = await api('GET', C('/documents/' + id)); d.ver = now.ver; await setRows(old); }); S.rowUndo.back = 'Vrátiť pôvodné riadky'; await reloadDoc(); };
+  p.append(h('div', { class: 'pane-bar bar' }, h('button', { class: 'sec', id: 'btn-back', title: 'Esc', onclick: closePane }, '← ' + tr('Zoznam')),
+      h('h2', { style: 'margin:0' }, `${tr(S.L.kinds[d.kind] || d.kind)} ${d.number}`), confTag(d.ai_conf), h('span', { class: 'tag ' + st[1] }, st[0]), h('span', { style: 'flex:1' }),
+      S.view === 'doklady' && order.length > 1 && at >= 0 ? h('span', { class: 'step' }, h('button', { class: 'sec', disabled: at < 1, title: 'Predchádzajúci doklad (Alt+šípka hore)', onclick: () => stepDoc(-1) }, '‹'), h('span', { class: 'hint' }, `${at + 1} / ${order.length}`), h('button', { class: 'sec', disabled: at >= order.length - 1, title: 'Ďalší doklad (Alt+šípka dole)', onclick: () => stepDoc(1) }, '›')) : null,
+      isClient() ? null : h('button', { class: 'sec', id: 'btn-big', title: 'Prepne medzi dokladom cez celé okno a panelom vedľa obrazovky; voľba sa zapamätá', onclick: () => { const on = docBig(); S.small = false; localStorage[bigKey()] = on ? '0' : '1'; placePane(); } }, 'Veľký doklad'), h('button', { class: 'sec', onclick: closePane }, 'Zavrieť')),
+    h('div', { class: 'pane-head' },
+    h('div', { class: 'bar' },
       open && d.entries.length ? h('button', { onclick: async () => { if (document.activeElement && p.contains(document.activeElement)) document.activeElement.blur(); await Promise.all([...saving]);
         if (Date.now() - (p._declined || 0) < 1000) return toast('Zmena zrušená', true);      // nového partnera odmietol klikom na toto tlačidlo: doklad sa v tom istom kliknutí nezaúčtuje
         const bad = p.querySelector('input.cell.bad');
@@ -998,7 +1203,7 @@ async function openDoc(id) {
           if ((n395 || nInc) && !confirm(tx(`Doklad ${d.number} má riadky bez párovania - nespárované na účte 395: ${n395}, na saldokontnom účte bez partnera alebo VS: ${nInc}. Zaúčtovať aj tak?`))) return;
         }
         act('/post'); }, id: 'btn-post', 'data-key': 'post' }, 'Schváliť a zaúčtovať') : null,
-      open && ['FP', 'FV'].includes(d.kind) && !gone ? h('button', { class: 'sec', onclick: () => { if (d.entries.length && !confirm(tx(`Návrh nahradí ${d.entries.length} existujúcich riadkov dokladu. Pokračovať?`))) return; act('/propose'); } }, 'Navrhnúť predkontáciu') : null,
+      open && ['FP', 'FV'].includes(d.kind) && !gone ? h('button', { class: 'sec', id: 'btn-propose', title: 'Pravidlá, história partnera a model (ak ho má firma povolený) navrhnú riadky; doterajšie riadky návrhu nahradia a dajú sa vrátiť', onclick: propose }, d.entries.length ? 'Navrhnúť znova' : 'Navrhnúť predkontáciu') : null,
       d.status === 'inbox' && !d.entries.length && d.file_name && /\.(pdf|jpe?g|png|heic|heif|webp|tiff?)$/i.test(d.file_name) ? h('button', { class: d.meta && d.meta.read ? 'sec' : '', title: 'Prečíta súbor dokladu (model, ak ho má firma povolený, inak program z textu PDF), vyplní hlavičku a navrhne predkontáciu, alebo napíše, prečo sa doklad neúčtuje',
         onclick: async e => { e.target.disabled = true; e.target.textContent = tx('Číta sa…');
           try { const r = await api('POST', C(`/documents/${id}/read?wait=1`)); const o = (r.documents || [])[0];
@@ -1038,12 +1243,10 @@ async function openDoc(id) {
     gone ? h('div', { class: 'note' }, 'Faktúra je u odberateľa: v riadkoch sa dajú zmeniť len účty, všetko ostatné sa opravuje opravnou faktúrou (dobropisom).') : null,
     sett ? h('div', { class: 'note' }, h('b', {}, 'Vybavené bez účtovania: '), sett.reason, h('span', { class: 'hint' }, ` (${sett.by || ''} ${dsk((sett.at || '').slice(0, 10))})`)) : null,
     d.prior && !isClient() ? h('div', { class: 'warnbox' }, d.prior.text, ' ', d.prior.tax || null, d.prior.stale ? h('b', {}, ' ', d.prior.stale) : null) : null,
-    noteBox(d), nextSteps(d),
-    rowsBox),
+    warnBoxes(d), rowsBox, carBox(d, recalcCar), evidBox(d, reloadDoc), noteBox(d)),
+    splitter(),
     h('div', { class: 'pane-body' },
-    prev ? h('div', { class: 'bar', style: 'margin-bottom:6px' }, h('button', { class: 'sec', title: 'Okno s dokladom zaberie dve tretiny obrazovky; druhé stlačenie ho vráti', onclick: e => { S.wide = !S.wide; $('#wrap').classList.toggle('wide', S.wide); e.target.textContent = tr(S.wide ? 'Zmenšiť prílohu' : 'Zväčšiť prílohu'); } }, S.wide ? 'Zmenšiť prílohu' : 'Zväčšiť prílohu'),
-      h('a', { href: fileUrl, target: '_blank' }, 'Otvoriť v novom okne')) : null,
-    prev,
+    visual, h('div', { class: 'pane-more' },
     headTbl = h('table', {}, h('tbody', {}, [['Partner', d.partner], ['Číslo dokladu / VS', [d.ext_number, d.vs].filter(Boolean).join(' / ')],
       ['Vystavený / dodanie / splatnosť', [d.date_issue, d.date_tax, d.date_due].map(dsk).join(' / ')], ['Odpočet DPH v období', d.vat_period ? `${d.vat_period.slice(5)}/${d.vat_period.slice(0, 4)}` : ''], ['Suma', d.total ? fmt(d.total) + ' ' + d.currency : ''],
       ['Zdroj', d.source + (d.file_name ? ' - ' + d.file_name : '')], ['Text', d.text],
@@ -1080,9 +1283,10 @@ async function openDoc(id) {
           h('button', { class: 'sec', onclick: async () => { await api('POST', C(`/documents/${id}/ekasa-card`), { ...Object.fromEntries(regs.map(k => [k, num(box[k].value)])), _from: box._f.checked ? '261' : 'cash' }, false, seen()); toast('Prepočítané'); await openDoc(id); if (S.view === 'dennik') vDennik(); } }, 'Preúčtovať na 315')),
         h('p', { class: 'hint' }, 'Export eKasa neobsahuje spôsob úhrady. Suma sa preúčtuje na 315 z pokladnice, pri zaškrtnutí z účtu 261; pripísanie na účet potom 221/315.'));
     })() : null,
-    m.lines ? [h('h3', {}, m.read ? 'Riadky prečítané z dokladu' : 'Štruktúrovaná faktúra (Peppol / UBL)'),
+    m.lines && !(visual && !m.read) ? [h('h3', {}, m.read ? 'Riadky prečítané z dokladu' : 'Štruktúrovaná faktúra (Peppol / UBL)'),
       table([{ k: 'name', t: 'Položka' }, { k: 'qty', t: 'Množ.', num: 1 }, { k: 'base', t: 'Základ', num: 1 }, { k: 'rate', t: '%', num: 1, f: r => r.rate }, { k: 'tax_category', t: 'Kat.' }], m.lines),
-      h('p', { class: 'hint' }, `Dodávateľ: ${m.supplier?.name || ''} (${m.supplier?.ic_dph || m.supplier?.ico || ''}), IBAN ${m.iban || '-'}, spolu ${fmt(m.total)} ${m.currency}`)] : null));
+      h('p', { class: 'hint' }, `Dodávateľ: ${m.supplier?.name || ''} (${m.supplier?.ic_dph || m.supplier?.ico || ''}), IBAN ${m.iban || '-'}, spolu ${fmt(m.total)} ${m.currency}`)] : null)));
+  placePane();
 }
 document.addEventListener('keydown', e => {
   const pane = $('#pane'), open = pane.classList.contains('open');
@@ -1141,8 +1345,8 @@ async function openDocIf(id) {
 }
 async function vDoklady() {
   const PEND = 'inbox,proposed', filt = S.dokF ?? PEND;      // '' = všetky doklady
-  const [docs, od, pend, ip, mbox] = await Promise.all([api('GET', C('/documents' + (filt ? '?status=' + filt : ''))), myRole() === 'readonly' ? {} : api('GET', C('/odoo')), filt === PEND ? null : api('GET', C('/documents?status=' + PEND)),
-    myRole() === 'readonly' || isClient() ? {} : api('GET', C('/ipostar')), myRole() === 'readonly' || isClient() ? null : api('GET', C('/mailbox'))]);
+  const [docs, od, pend, ip, mbox, bill] = await Promise.all([api('GET', C('/documents' + (filt ? '?status=' + filt : ''))), myRole() === 'readonly' ? {} : api('GET', C('/odoo')), filt === PEND ? null : api('GET', C('/documents?status=' + PEND)),
+    myRole() === 'readonly' || isClient() ? {} : api('GET', C('/ipostar')), myRole() === 'readonly' || isClient() ? null : api('GET', C('/mailbox')), myRole() === 'readonly' || isClient() ? [] : api('GET', C('/billing'))]);
   const dsel = new Set(), nPend = (pend || docs).length, selectable = d => d.status !== 'posted' && d.rows;
   // čítanie dokladov (PDF, sken, fotka): doklad v schránke má stav čítania; kým sa niečo číta, zoznam sa sám obnoví
   const READ = { ask: ['otázka', 'w'], skip: ['neúčtuje sa', ''], error: ['neprečítané', 'bad'] }, nWait = docs.filter(d => d.waiting && !d.reading).length;
@@ -1154,6 +1358,21 @@ async function vDoklady() {
     if ((q.pending || []).length) { S.readTimer = setTimeout(tick, 2000); return; }
     nav(); vDoklady(); if (S.docId && $('#pane').children.length) openDocIf(S.docId);
   }, 2000);
+  // fakturačné programy klienta (SuperFaktúra, KROS Fakturácia, Doklado): všetko naraz, výsledok jedným oznamom
+  const pullBilling = async (btn, b) => {
+    btn.disabled = true;
+    try {
+      const r = await api('POST', C(`/billing/${b.provider}/pull`)), seen = r.imported.filter(x => x.flags.length);
+      toast(r.imported.length ? tx(`Prevzaté z ${b.name}: ${r.imported.length} nových dokladov do schránky`) : tx(`${b.name}: nič nové od ${dsk(r.since)} (dokladov v zozname ${r.listed})`), !!r.failed.length);
+      const list = (head, rows) => rows.length ? head + '\n\n' + rows.slice(0, 15).join('\n') + (rows.length > 15 ? '\n...' : '') : null;
+      const msg = [list(tx('Tieto doklady sa nepodarilo prevziať, pri ďalšom preberaní sa skúsia znova:'), r.failed.map(x => `${x.number}: ${tr(x.error)}`)),
+        list(tx('Prevzaté doklady, ktoré treba pred schválením pozrieť:'), seen.map(x => `${x.number} (${x.ext_number}): ${x.flags.map(f => tr(f)).join('; ')}`)),
+        list(tx('Klient tieto faktúry po prevzatí zmenil, v programe ostali v pôvodnej podobe:'), r.changed.map(x => x.number)),
+        list(tx('Tieto faktúry už v programe boli a znova sa neprevzali:'), r.duplicate.map(x => x.ext_number))].filter(Boolean);
+      if (msg.length) alert(msg.join('\n\n'));
+    } finally { btn.disabled = false; }
+    nav(); vDoklady();
+  };
   // iPoštár: zoznam nových dokladov a potom jeden po druhom, aby dlhé preberanie nedržalo zápisy ostatných
   const pullPostar = async btn => {
     btn.disabled = true;
@@ -1239,7 +1458,8 @@ async function vDoklady() {
       nWait && !isClient() ? h('button', { class: 'sec', title: 'Prečíta doklady v schránke, ktoré ešte nikto nečítal: model, ak ho má firma povolený, inak program z textu PDF', onclick: readAll }, tx(`Prečítať schránku (${nWait})`)) : null,
       file, h('button', { class: 'sec', title: DROP, onclick: () => file.click() }, 'Nahrať súbory'),
       od.odoo_company_id ? h('button', { class: 'sec', title: 'Faktúry doručené cez Peppol do Odoo sa prevezmú do schránky s návrhom predkontácie', onclick: pull }, 'Prevziať z Odoo') : null,
-      ip.configured ? h('button', { class: 'sec', title: 'Faktúry doručené cez digitálneho poštára iPoštár sa prevezmú do schránky s návrhom predkontácie', onclick: e => pullPostar(e.currentTarget) }, 'Prevziať z iPoštár') : null, menu),
+      ip.configured ? h('button', { class: 'sec', title: 'Faktúry doručené cez digitálneho poštára iPoštár sa prevezmú do schránky s návrhom predkontácie', onclick: e => pullPostar(e.currentTarget) }, 'Prevziať z iPoštár') : null,
+      (bill || []).filter(b => b.configured).map(b => h('button', { class: 'sec', title: 'Nové faktúry z fakturačného programu klienta sa prevezmú do schránky s návrhom predkontácie', onclick: e => pullBilling(e.currentTarget, b) }, tx(`Prevziať z ${b.name}`))), menu),
     mailHeld(mbox, vDoklady), selBar, listBox);
   drawList();
   const m = $('#main');      // celá obrazovka prijíma pustené súbory (main() to pri ďalšej obrazovke zruší)
@@ -1280,6 +1500,7 @@ function issuedPre(d, id) {
 }
 
 function vPrijata(kind, pre) {     // pre: údaje prečítaného dokladu zo schránky {from_doc, number, partner, supplier, ext, vs, di, dt, dd, corr, lines}
+  paneAside();
   const rid = reqId(), c = S.L.company, payer = !!c.vat_payer, Q = pre ? {} : S.quick || {}, today = new Date().toISOString().slice(0, 10), F = {};
   const KEYS = ['account', 'base', ...(payer ? ['vat_code', 'vat'] : []), 'center', 'vehicle', 'text'], NUM = ['base', 'vat'];
   const HEAD = { account: 'Účet', base: 'Základ', vat_code: 'Kód DPH', vat: 'DPH (pri REF)', center: 'Stredisko', vehicle: 'Vozidlo (EČV)', text: 'Text' }, W = { account: 90, base: 110, vat_code: 90, vat: 110, center: 100, vehicle: 110 };
@@ -1349,6 +1570,7 @@ function vPrijata(kind, pre) {     // pre: údaje prečítaného dokladu zo schr
 
 /* ------------------------------------------------------------------ vystavená faktúra a zálohová faktúra */
 function vFaktura(kind, src, edit, opts = {}) {
+  paneAside();
   const rid = reqId(), c = S.L.company, payer = !!c.vat_payer, inv = (src && src.meta && src.meta.invoice) || {};
   const adv = opts.advance || (edit && inv.advance ? { id: inv.advance.zv_id, number: inv.advance.zv_number, paid: inv.advance.paid } : null);
   const cor = opts.corrects || (edit && inv.corrects ? { id: inv.corrects.id, number: inv.corrects.number, date_tax: inv.corrects.date_tax, date: inv.corrects.date } : null);
@@ -1456,6 +1678,7 @@ const MZ_ROWS = [['Hrubé mzdy', '521', '331'], ['Poistné zamestnancov - Sociá
   ['Preddavok na daň zo závislej činnosti', '331', '342'], ['Daňový bonus', '342', '331'], ['Poistné zamestnávateľa - Sociálna poisťovňa', '524', '336.1'],
   ['Poistné zamestnávateľa - zdravotné poistenie', '524', '336.2'], ['Zrážky zo mzdy (exekúcie, stravné, sporenie)', '331', '379']];
 function vDoklad(mode) {
+  paneAside();
   mode = S.newDocMode = mode || S.newDocMode || 'VPD';
   const rid = reqId(), c = S.L.company, payer = !!c.vat_payer, today = new Date().toISOString().slice(0, 10);
   const MODES = [['VPD', S.L.cash_names.VPD], ['PPD', S.L.cash_names.PPD], ['BV', 'Bankový výpis ručne'], ['ID', S.L.kinds.ID], ['MZ', S.L.kinds.MZ], ['PS', S.L.kinds.PS]];
@@ -3144,7 +3367,7 @@ async function vKlientFaktury() {
   const ks = kSearch('kfaktury', docs, rows => table([{ k: 'ext_number', t: 'Číslo', f: d => draft(d) ? h('span', { class: 'hint' }, 'návrh') : d.ext_number }, { k: 'kind', t: 'Druh', f: typ }, { k: 'partner', t: 'Odberateľ' },
       { k: 'date_issue', t: 'Vystavená', f: d => dsk(d.date_issue) }, { k: 'date_due', t: 'Splatnosť', f: d => dsk(d.date_due) }, { k: 'total', t: 'Suma', num: 1, f: d => `${fmt(d.total)} ${d.currency || 'EUR'}` },
       { k: 'status', t: 'Stav', f: d => [h('span', { class: 'tag ' + kInvState(d)[1] }, kInvState(d)[0]), pay(d), sent(d), postarNo(d, 'warnbox')] },
-      { k: 'x', t: '', cls: 'nw', f: d => kOutside(d) ? (d.file_name ? h('a', { href: base + d.id + '/file', target: '_blank' }, 'príloha') : '') : h('span', {}, h('a', { href: base + d.id + '/invoice.pdf', target: '_blank', style: 'margin-right:8px' }, 'PDF'),
+      { k: 'x', t: '', cls: 'nw', f: d => kOutside(d) ? (d.file_name ? /\.(xml|docx|xlsx)$/i.test(d.file_name) ? [h('span', { class: 'link', onclick: () => sheetOver(d.id) }, 'zobraziť'), ' ', h('a', { href: base + d.id + '/file', target: '_blank' }, 'súbor')] : h('a', { href: base + d.id + '/file', target: '_blank' }, 'príloha') : '') : h('span', {}, h('a', { href: base + d.id + '/invoice.pdf', target: '_blank', style: 'margin-right:8px' }, 'PDF'),
         draft(d) ? [h('button', { onclick: () => issue(d) }, 'Vystaviť'), ' ', h('button', { class: 'sec', onclick: async () => vFaktura(d.kind, await full(d), true) }, 'Upraviť'), ' '] : null,
         plain(d) ? h('button', { class: 'sec', onclick: async () => vFaktura(d.kind, await full(d)) }, 'Kópia') : null,
         !draft(d) && d.kind === 'ZV' && !d.settled_by ? [' ', h('button', { class: 'sec', title: 'Faktúra za dodávku, na ktorej sa odpočíta uhradený preddavok', onclick: async () => vFaktura('FV', await full(d), false, { advance: { id: d.id, number: d.ext_number, paid: d.paid || 0 } }) }, 'Vyúčtovať')] : null,
@@ -3209,7 +3432,7 @@ const kDocTable = (rows, base) => table([{ k: 'date_issue', t: 'Dátum', f: d =>
       { k: 'total', t: 'Suma', num: 1, f: d => d.total ? `${fmt(d.total)} ${d.currency || 'EUR'}` : '' }, { k: 'date_due', t: 'Splatnosť', f: d => dsk(d.date_due) },
       { k: 'status', t: 'Stav', f: d => { const st = ['FV', 'ZV'].includes(d.kind) ? kInvState(d) : [(KSTATE[d.status] || [d.status])[0], (KSTATE[d.status] || ['', ''])[1]]; return [h('span', { class: 'tag ' + st[1] }, st[0]), d.status === 'settled' && d.settled ? h('span', { class: 'hint', style: 'margin-left:6px' }, d.settled) : null,
         postarBox(d, d.id).filter(x => x && x.classList.contains('tag')).map(x => h('div', { style: 'margin-top:4px' }, x)), postarNo(d, 'warnbox')]; } },
-      { k: 'f', t: '', f: d => d.file_name ? h('a', { href: base + d.id + '/file', target: '_blank' }, 'príloha') : ['FV', 'ZV'].includes(d.kind) && !kOutside(d) ? h('a', { href: base + d.id + '/invoice.pdf', target: '_blank' }, 'PDF') : '' }], rows);
+      { k: 'f', t: '', f: d => d.file_name ? /\.(xml|docx|xlsx)$/i.test(d.file_name) ? [h('span', { class: 'link', onclick: () => sheetOver(d.id) }, 'zobraziť'), ' ', h('a', { href: base + d.id + '/file', target: '_blank' }, 'súbor')] : h('a', { href: base + d.id + '/file', target: '_blank' }, 'príloha') : ['FV', 'ZV'].includes(d.kind) && !kOutside(d) ? h('a', { href: base + d.id + '/invoice.pdf', target: '_blank' }, 'PDF') : '' }], rows);
 
 /* Denník pre klienta: len na čítanie, stĺpce dátum, doklad, text, účty, suma, partner, stredisko a zákazka -
    viac server klientovi ani nepošle (main.JOURNAL_CLIENT). Otvára sa na posledných zápisoch roka; filter platí hneď po opustení poľa alebo Enter.
@@ -3487,6 +3710,17 @@ async function vNastavenia() {
     h('div', { class: 'bar', style: 'margin-top:8px' }, IP.key = h('input', { type: 'password', autocomplete: 'off', placeholder: ip.configured ? 'nový kľúč (prázdne = ostáva)' : 'API kľúč ipk_...', style: 'width:260px' }),
       h('button', { 'data-key': 'post', onclick: async () => { const r = await api('PUT', C('/ipostar'), { api_key: IP.key.value }); toast(tx(`Spojenie s iPoštár funguje${r.account ? ': ' + r.account : ''}`)); vNastavenia(); } }, 'Uložiť a overiť spojenie'),
       ip.configured ? h('button', { class: 'danger', onclick: async () => { if (!confirm('Zrušiť prepojenie na iPoštár? Prevzaté doklady a stavy odoslaných faktúr v programe ostanú.')) return; await api('DELETE', C('/ipostar')); toast('Prepojenie zrušené'); vNastavenia(); } }, 'Zrušiť prepojenie') : null));
+  const bill = on('integracie') ? await api('GET', C('/billing')) : [], BL = {};
+  const BHINT = { superfaktura: 'Klient nájde kľúč v SuperFaktúre: Nástroje - API. Prevezmú sa vystavené faktúry a dobropisy aj s PDF.', kros: 'Klient vytvorí token v KROS Fakturácii: Nastavenia firmy - API prepojenia. Prevezmú sa vystavené faktúry a dobropisy.', doklado: 'Klient vytvorí kľúč v Doklade: Prehľad účtu - API prepojenia. Prevezme sa pôvodný súbor. Doklado odpočíta klientovi jednotku za každý prečítaný doklad.' };
+  const billCard = () => h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, 'Fakturačný program klienta'),
+    h('p', { class: 'hint' }, 'Faktúry, ktoré klient vystavuje inde, si program preberie sám do schránky. V programe klienta nič nemení a nič neschvaľuje.'),
+    bill.map(b => { const f = BL[b.provider] = {}; return h('details', { open: b.configured, style: 'margin-top:8px' }, h('summary', {}, h('b', {}, b.name), ' ', b.configured ? h('span', { class: 'tag ok' }, 'prepojené') : null, b.configured && b.account ? h('span', { class: 'hint' }, ' ' + b.account + (b.last_pull ? tx(', naposledy prevzaté ') + b.last_pull.replace('T', ' ') : '')) : null),
+      h('p', { class: 'hint', style: 'margin:6px 0' }, BHINT[b.provider]),
+      h('div', { class: 'bar' }, b.provider === 'superfaktura' ? f.login = h('input', { value: b.login || '', placeholder: 'e-mail používateľa', style: 'width:190px' }) : null,
+        f.key = h('input', { type: 'password', autocomplete: 'off', placeholder: b.configured ? 'nový kľúč (prázdne = ostáva)' : 'API kľúč', style: 'width:220px' }),
+        b.provider === 'kros' ? null : h('label', {}, f.rec = h('input', { type: 'checkbox', checked: b.received }), ' ', 'aj prijaté doklady'),
+        h('button', { class: 'sec', onclick: async () => { const r = await api('PUT', C('/billing/' + b.provider), { login: f.login && f.login.value, api_key: f.key.value, received: !!(f.rec && f.rec.checked) }); toast(tx(`${r.name}: spojenie funguje (${r.account})`)); vNastavenia(); } }, 'Uložiť a overiť spojenie'),
+        b.configured ? h('button', { class: 'danger', onclick: async () => { if (!confirm(tx(`Zrušiť prepojenie na ${b.name}? Prevzaté doklady v programe ostanú.`))) return; await api('DELETE', C('/billing/' + b.provider)); toast('Prepojenie zrušené'); vNastavenia(); } }, 'Zrušiť prepojenie') : null)); }));
   const O = {}, oc = S.odooPick && S.odooPick.cid === S.cid ? S.odooPick.rows : null;
   const odooSave = async pick => {
     const r = await api('PUT', C('/odoo'), { url: O.url.value, db: O.db.value, api_key: O.key.value, odoo_company_id: pick || null });
@@ -3581,7 +3815,7 @@ async function vNastavenia() {
           h('div', { class: 'bar', style: 'margin-top:8px' }, h('button', { 'data-key': 'post', onclick: async () => { const d = {}; for (const r of series) if (r._p.value.trim() !== `${r.kind}RRRR-####` || +r._s.value > 1) d[r.kind] = { pattern: r._p.value.trim(), start: +r._s.value || 1 };
             await api('PATCH', C(''), { series: d }, false, { seen: { series: c.series || null }, reload: reSet }); toast('Číselné rady uložené'); vNastavenia(); } }, 'Uložiť rady')))))],
     pravidla: () => rulesTab(ruleData, vNastavenia),
-    integracie: () => [aiCard(), mailCompanyCard(mbox, vNastavenia), h('div', { class: 'grid2' }, h('div', {}, postarCard(), odooCard()), h('div', {}, !isAdmin() ? null : h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, 'API kľúče a integrácie'), h('p', { class: 'hint' }, 'Dokumentácia: ', h('a', { href: '/docs', target: '_blank' }, '/docs'), '. Príjem dokladov: POST /api/v1/c/{firma}/inbox (telo = súbor). Hlavička X-API-Key.'),
+    integracie: () => [aiCard(), mailCompanyCard(mbox, vNastavenia), h('div', { class: 'grid2' }, h('div', {}, postarCard(), billCard(), odooCard()), h('div', {}, !isAdmin() ? null : h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, 'API kľúče a integrácie'), h('p', { class: 'hint' }, 'Dokumentácia: ', h('a', { href: '/docs', target: '_blank' }, '/docs'), '. Príjem dokladov: POST /api/v1/c/{firma}/inbox (telo = súbor). Hlavička X-API-Key.'),
           table([{ k: 'name', t: 'Názov' }, { k: 'role', t: 'Rola' }, { k: 'key_hint', t: 'Kľúč' }, { k: 'created_at', t: 'Vytvorený' }], keys),
           h('div', { class: 'bar', style: 'margin-top:8px' }, kn, kr, h('button', { 'data-key': 'post', onclick: async () => { if (!kn.value) return; const r = await api('POST', '/api-keys', { name: kn.value, role: kr.value, company_id: S.cid }); prompt('Kľúč (zobrazí sa len raz):', r.key); vNastavenia(); } }, 'Vytvoriť kľúč'))))), h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, 'Import denníka (CSV)'),
           h('p', { class: 'hint' }, 'Povinné stĺpce: datum;suma;md;dal a doklad (spája riadky do dokladu). Voliteľné: popis, druh (PS, ID, FP, FV, BV, PD, MZ), cislo (pôvodné číslo dokladu), partner, ico, vs, splatnost, kod_dph, zd, mena, suma_mena, pripocitatelna, odpocitatelna, paragraf. Pri prevzatí firmy daj každú neuhradenú faktúru na 311, 321, 314, 324 ako vlastný doklad s partnerom, VS a splatnosťou - úhrady z banky sa s ňou potom spárujú. Doklad s riadkom na 701 sú počiatočné stavy; riadky uzávierky na 702 a 710 sa vynechajú.'),

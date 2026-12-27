@@ -1,4 +1,4 @@
-import os, tempfile, pathlib, json
+import os, re, tempfile, pathlib, json
 os.environ["DENNIK_DATA"] = tempfile.mkdtemp()
 os.environ["DENNIK_AI_QUEUE"] = "off"          # čítanie dokladov na pozadí je v testoch vypnuté: testy čítajú cez /read?wait=1
 os.environ["DENNIK_REGISTERS"] = "off"         # čítanie dokladov sa v testoch nepýta verejných registrov (sieť); test na to si ich zapne sám
@@ -545,15 +545,19 @@ def test_received_advance_invoice_chain():
     assert C.post(U + f"/documents/{fp['id']}/settle-advance", json={"zp_id": zp["id"]}).status_code == 400
 
 
-def test_kv_xml_validates_against_official_xsd():
-    """XSD z ekr.financnasprava.sk (kv_dph_2021.xsd). Zverejnený súbor pozná len sadzby 10 a 20, hoci podané výkazy
-    nesú 23, 19 aj 5 - preto sa pre kontrolu štruktúry číselník sadzieb uvoľní."""
-    import pathlib, re
+def _kv_errors(xml) -> list[str]:
+    """Chyby kontrolného výkazu podľa zverejnenej schémy Finančnej správy, na ktorú súbor sám ukazuje (tests/xsd, bez úprav)."""
     import pytest
     etree = pytest.importorskip("lxml.etree")
-    xsd = (pathlib.Path(__file__).parent / "xsd" / "kv_dph_2021.xsd").read_text(encoding="utf-8")
-    xsd = re.sub(r'(<simpleType name="SadzbaDaneType">.*?<restriction base="integer">).*?(</restriction>)', r"\1\2", xsd, flags=re.S)
-    schema = etree.XMLSchema(etree.fromstring(xsd.encode("utf-8")))
+    doc = etree.fromstring(xml if isinstance(xml, bytes) else xml.encode("utf-8"))
+    schema = etree.XMLSchema(etree.parse(str(pathlib.Path(__file__).parent / "xsd" / doc.nsmap[None].rsplit("/", 1)[1])))
+    return [] if schema.validate(doc) else [str(e) for e in schema.error_log][:5]
+
+
+def test_kv_xml_validates_against_official_xsd():
+    """XSD z ekr.financnasprava.sk (kv_dph_2025.xsd), presne ako je zverejnený."""
+    import pytest
+    etree = pytest.importorskip("lxml.etree")
     V = f"/api/v1/c/{C.post('/api/v1/demo').json()['id']}"       # čistá firma: v spoločnej sú aj doklady bez IČ DPH dodávateľa
     fv = C.post(V + "/invoices", json={"kind": "FV", "partner": "Vzorový odberateľ, a. s.", "date_issue": "2026-11-05", "post": True,
                                        "lines": [{"text": "Dodávka", "qty": 10, "price": 100, "vat_code": "V23"}]}).json()
@@ -566,10 +570,60 @@ def test_kv_xml_validates_against_official_xsd():
                                    "lines": [{"account": "501", "base": -100, "vat_code": "N23"}]})
     seen = set()
     for per in ("2026-11", "2026-12"):
-        doc = etree.fromstring(C.get(V + f"/vat/{per}/kv.xml").content)
-        assert schema.validate(doc), ([str(e) for e in schema.error_log][:5], C.get(V + f"/vat/{per}").json()["kv"]["warnings"])
+        x = C.get(V + f"/vat/{per}/kv.xml").content
+        assert not _kv_errors(x), (_kv_errors(x), C.get(V + f"/vat/{per}").json()["kv"]["warnings"])
+        doc = etree.fromstring(x)
         seen |= {el.tag.split("}")[1] for el in doc.iter() if "}" in el.tag}
     assert {"A1", "B1", "B2", "B31", "C1", "C2", "D2"} <= seen       # oddiely vrátane opravných faktúr boli naozaj vo výkaze
+
+
+def test_control_statement_schema_follows_the_period_for_all_rates_and_kinds():
+    """Za obdobia od januára 2025 KVDPH_2025 s vlastným menným priestorom, za staršie KVDPH_2021. Riadny, opravný aj dodatočný výkaz so sadzbami 23, 19 a 5
+    prejdú zverejnenou schémou bez úprav; mesačný aj štvrťročný."""
+    import re
+    from app import vat
+    NS = "https://ekr.financnasprava.sk/Formulare/XSD/kv_dph_%s.xsd"
+    head = lambda x: re.search(r'<(KVDPH_\d+) xmlns="([^"]+)">', x).groups()
+    kinds = lambda x: re.search(r"<Druh>(.)</Druh>", x).group(1)
+    rates = lambda x, tag: {int(s) for s in re.findall(rf'<{tag} [^>]*\bS="(\d+)"', x)}
+    cid = C.post("/api/v1/companies", json={"name": "Schéma KV s. r. o.", "ico": "99000661", "dic": "2099000661", "ic_dph": "SK2099000661", "vat_payer": 1, "year": 2026}).json()["id"]
+    V = f"/api/v1/c/{cid}"
+    odb, dod = {"name": "Odberateľ KV 25", "ic_dph": "SK2099000662"}, {"name": "Dodávateľ KV 25", "ic_dph": "SK2099000663"}
+
+    def doc(kind, num, day, partner, rows, **kw):
+        d = C.post(V + "/documents", json={"kind": kind, "ext_number": num, "vs": re.sub(r"\D", "", num), "date_issue": day, "date_tax": day, "partner": partner, "post": True,
+                                           "lines": [{"account": a, "base": b, "vat_code": c} for a, b, c in rows], **kw})
+        assert d.status_code == 200, d.text
+        return d.json()["id"]
+    sale, buy = [("602", 1000, "V23"), ("604", 200, "V19"), ("604", 100, "V5")], [("518", 300, "N23"), ("501", 80, "N19"), ("501", 40, "N5")]
+    doc("FV", "FV1", "2026-12-05", odb, sale)
+    first = doc("FP", "FP1", "2026-12-06", dod, buy)
+    doc("FP", "DOB1", "2026-12-10", dod, [(a, -b / 10, c) for a, b, c in buy], corrects="FP1")
+    r, o = C.get(V + "/vat/2026-12/kv.xml").text, C.get(V + "/vat/2026-12/kv.xml?kind=O").text
+    for x, kind in ((r, "R"), (o, "O")):
+        assert head(x) == ("KVDPH_2025", NS % 2025) and kinds(x) == kind and x.rstrip().endswith("</KVDPH_2025>") and "KOpr" not in x
+        assert rates(x, "A1") == rates(x, "B2") == rates(x, "C2") == {23, 19, 5} and not _kv_errors(x), _kv_errors(x)
+    # dodatočný: po uzavretí sa prijatá faktúra zmení vo všetkých sadzbách a pribudne vystavená
+    assert C.post(V + "/vat/2026-12/close").status_code == 200 and C.post(V + "/vat/2026-12/reopen").status_code == 200
+    assert C.post(V + f"/documents/{first}/unpost").status_code == 200 and C.delete(V + f"/documents/{first}").status_code == 200
+    doc("FP", "FP1", "2026-12-06", dod, [(a, b + 10, c) for a, b, c in buy])
+    doc("FV", "FV2", "2026-12-20", odb, sale)
+    d = C.get(V + "/vat/2026-12/kv.xml?kind=D").text
+    assert head(d) == ("KVDPH_2025", NS % 2025) and kinds(d) == "D" and rates(d, "A1") == rates(d, "B2") == {23, 19, 5}
+    assert sorted(re.findall(r'<B2 [^>]*KOpr="(\d)"', d)) == ["1"] * 3 + ["2"] * 3 and re.findall(r'<A1 [^>]*KOpr="(\d)"', d) == ["2"] * 3
+    assert not _kv_errors(d), _kv_errors(d)
+    # hranica: rozhoduje zdaňovacie obdobie, nie deň podania
+    co = {"name": "Hranica s. r. o.", "ic_dph": "SK2099000661", "city": "Nitra", "zip": "94901", "street": "Dlhá", "street_no": "1"}
+
+    def made(period, rate, kind="R"):
+        a1 = ["A1", {"Odb": "SK2099000662", "F": "F1", "Den": f"{period[:4]}-{'12' if period[5:] in ('12', 'Q4') else '01'}-15", "Z": "100", "D": str(rate), "S": str(rate)}]
+        return vat.kv_xml(co, {"period": period}, kind, [[*a1, 2 if kind == "D" else None]])
+    for period, rate, form in (("2024-12", 20, 2021), ("2024-Q4", 10, 2021), ("2025-01", 23, 2025), ("2025-Q1", 19, 2025), ("2027-01", 5, 2025), ("2027-Q1", 23, 2025)):
+        for kind in "ROD":
+            x = made(period, rate, kind)
+            assert head(x) == (f"KVDPH_{form}", NS % form) and x.rstrip().endswith(f"</KVDPH_{form}>") and not _kv_errors(x), (period, kind, _kv_errors(x))
+    # skúška naozaj kontroluje: starý koreň so sadzbou 23 a nový koreň s rokom 2024 schémou neprejdú
+    assert _kv_errors(made("2024-12", 23)) and _kv_errors(made("2025-01", 23).replace("<Rok>2025</Rok>", "<Rok>2024</Rok>"))
 
 
 def test_imported_peppol_credit_notes():
@@ -3106,11 +3160,7 @@ def test_additional_control_statement_and_ec_sales_list_from_the_filed_snapshot(
     rows = _re.findall(r"<(A1|B2) ([^/]*)/>", x.text)
     assert [(t, _re.search(r'F="([^"]*)"', a).group(1), _re.search(r' Z="([^"]*)"', a).group(1), _re.search(r'KOpr="(\d)"', a).group(1)) for t, a in rows] == \
         [("A1", "V3", "100", "2"), ("B2", "P1", "200", "1"), ("B2", "P1", "250", "2")]
-    etree = pytest.importorskip("lxml.etree")
-    xsd = (pathlib.Path(__file__).parent / "xsd" / "kv_dph_2021.xsd").read_text(encoding="utf-8")
-    xsd = _re.sub(r'(<simpleType name="SadzbaDaneType">.*?<restriction base="integer">).*?(</restriction>)', r"\1\2", xsd, flags=_re.S)
-    schema = etree.XMLSchema(etree.fromstring(xsd.encode("utf-8")))
-    assert schema.validate(etree.fromstring(x.text.encode("utf-8"))), schema.error_log
+    assert not _kv_errors(x.text), _kv_errors(x.text)
     assert "KOpr" not in C.get(V + "/vat/2025-03/kv.xml").text and "<Druh>O</Druh>" in C.get(V + "/vat/2025-03/kv.xml?kind=O").text
     s = C.get(V + "/vat/2025-03/sv.xml?kind=D")
     assert s.status_code == 200 and "<dodatocny>1</dodatocny>" in s.text and "<riadny>0</riadny>" in s.text
@@ -3592,8 +3642,8 @@ def test_bk1_bk10_non_payer_gross_rows_and_header_total():
     p = _bk("Platiteľ BK10", "90000002")
     d = _bk_fp(p, "C1", post=False, total=999).json()
     q = C.post(p + f"/documents/{d['id']}/post").json()
-    assert "999.00" in q["needs_confirm"] and "123.00" in q["needs_confirm"] and C.get(p + f"/documents/{d['id']}").json()["status"] == "proposed"
-    b = C.post(p + "/documents-bulk/post", json={"ids": [d["id"]]}).json(); assert b["posted"] == [] and "riadky dávajú 123.00" in b["skipped"][0]["reason"]
+    assert "999,00" in q["needs_confirm"] and "123,00" in q["needs_confirm"] and C.get(p + f"/documents/{d['id']}").json()["status"] == "proposed"
+    b = C.post(p + "/documents-bulk/post", json={"ids": [d["id"]]}).json(); assert b["posted"] == [] and "riadky dávajú 123,00" in b["skipped"][0]["reason"]
     assert C.post(p + f"/documents/{d['id']}/post", json={"force": True}).json()["status"] == "posted"
     ck = {x["code"]: x for x in C.get(p + "/checks/2026-03").json()["checks"]}; assert ck["doc_total"]["level"] == "warn" and ck["doc_total"]["count"] == 1
     n = len(C.get(p + "/documents?all=1").json())
@@ -6799,6 +6849,13 @@ def test_invoice_issued_by_the_company_outside_the_program_is_never_proposed_as_
         ub = C.post(V + "/inbox?filename=iny_system.xml", content=xml).json()
         assert ub["kind"] == "FV" and ub["number"].startswith("FVX2026-") and ub["ext_number"] == "INY-2026-55" and ub["meta"]["external"] is True and ub["ipostar"]["draft"] is True
         assert ledger.next_number(cid, "FV", "2026-12-23") == "FV2026-0003"
+        # tá istá cesta s preddavkom: upozornenie na kontrolu nesmie zmazať značku, že faktúra vznikla mimo programu
+        pre = xml.replace(b">INY-2026-55<", b">INY-2026-56<").replace(b"<cbc:PayableAmount", b'<cbc:PrepaidAmount currencyID="EUR">23.00</cbc:PrepaidAmount><cbc:PayableAmount')
+        up_ = C.post(V + "/inbox?filename=iny_preddavok.xml", content=pre).json()
+        assert up_["meta"]["flags"] and "preddavok" in up_["ai_note"] and up_["number"].startswith("FVX2026-")
+        assert C.post(V + f"/documents/{up_['id']}/post").status_code == 200
+        up_ = C.get(V + f"/documents/{up_['id']}").json()
+        assert up_["status"] == "posted" and up_["meta"].get("external") is True and up_["ipostar"]["draft"] is True
         # klient vidí faktúru mimo programu len na čítanie: bez riadkov faktúry z formulára, so značkou external
         k = db.one("SELECT * FROM documents WHERE id=?", (ad["id"],))
         from app.main import _client_doc, Actor
@@ -6926,3 +6983,629 @@ def test_bank_rules_for_non_payer():
         assert C.post(V + "/inbox?filename=vypis.xml", content=camt(f"R{payer}")).status_code == 200
         d = C.get(V + "/documents?all=1").json()[0]
         assert [e["md"] for e in C.get(V + f"/documents/{d['id']}").json()["entries"]] == want
+
+
+# ------------------------------------------------------------------ fakturačné programy klientov (billing.py)
+class _Fakt:
+    """Napodobená SuperFaktúra, KROS Fakturácia a Doklado podľa ich verejnej dokumentácie (stav 26. 12. 2026)."""
+    def __init__(self, ico="51000001", dic="2021000001"):
+        self.calls, self.ico, self.dic, self.sf, self.exp, self.kros, self.dk, self.bad = [], ico, dic, [], [], [], [], None
+
+    @staticmethod
+    def sf_inv(i, no, items, typ="regular", client=None, summary=None, **inv):
+        """items: (názov, množstvo, cena bez DPH, sadzba); suma riadka je item_price ako v dokumentácii."""
+        rows = [{"id": f"{i}{n}", "name": t, "description": "", "quantity": f"{q:.5f}", "unit_price": p, "item_price": round(q * p, 2), "tax": r} for n, (t, q, p, r) in enumerate(items)]
+        net, vat = sum(x["item_price"] for x in rows), round(sum(x["item_price"] * x["tax"] / 100 for x in rows), 2)
+        cl = {"name": "Odberateľ SF, s. r. o.", "ico": "99000555", "dic": "2099000555", "ic_dph": "SK2099000555", "address": "Dlhá 1", "city": "Nitra", "zip": "949 01", "Country": {"iso": "sk", "eu": True}, **(client or {})}
+        return {"Invoice": {"id": str(i), "invoice_no_formatted": no, "type": typ, "amount": f"{net:.2f}", "vat": f"{vat:.2f}", "created": "2026-12-05 10:00:00", "delivery": "2026-12-04 00:00:00", "due": "2026-12-19",
+                            "invoice_currency": "EUR", "variable": no, "token": "c3b05c50", "modified": "2026-12-05 10:00:00", "vat_transfer": None, "special_vat_scheme": None, "deposit": "0.00", "name": f"Faktúra {no}", **inv},
+                "ClientData": cl, "InvoiceItem": rows, **({"Summary": summary} if summary else {})}
+
+    def __call__(self, l, method, path, params=None, body=None):
+        self.calls.append((l["provider"], method, path, params, body))
+        J = lambda st, o: (st, {}, json.dumps(o).encode())
+        if self.bad:
+            return self.bad
+        if l["api_key"].startswith("zly"):
+            return J(401, {"error": 1})
+        if l["provider"] == "superfaktura":
+            if path.startswith("/users/"):
+                return J(200, {"data": {"1": {"UserProfile": {"id": "77", "company_name": "Klient SF", "ico": self.ico, "dic": self.dic}}}})
+            if path.startswith("/slo/invoices/pdf/"):
+                return 200, {}, b"%PDF-1.4 faktura"
+            size, page = int(re.search(r"per_page:(\d+)", path)[1]), int(re.search(r"/page:(\d+)", path)[1])
+            src = self.sf if path.startswith("/invoices/") else self.exp
+            return J(200, {"itemCount": len(src), "items": src[(page - 1) * size:page * size]})
+        if l["provider"] == "kros":
+            return J(200, {}) if path == "/api/auth/check" else J(200, {"data": self.kros[params.get("Skip", 0):][:params["Top"]]})
+        d = body["data"]
+        if path == "/v2/documents":
+            return J(200, {"success": True, "code": None, "data": self.dk, "searchAfter": None} if d["dateFrom"] < "2026-06" else {"success": False, "code": "APP_NO_MORE_DATA", "data": None})
+        if path == "/v2/documents/invoice-attachments/get":
+            return J(200, [{"documentId": d["documentId"], "downloadUrl": "https://subor/xml", "fileName": "faktura.xml", "fileType": "primary"}] if d["documentId"] == "dx" else [])
+        return J(200, [{"documentId": d["documentIds"][0], "downloadUrl": "https://subor/pdf", "fileName": "scan.pdf", "fileType": "primary"}])
+
+
+def _kros_inv(no="KF1", typ=0, items=((100.0, 23), (50.0, 5)), **k):
+    pr = lambda n, r: {"documentPrices": {"unitPrice": n, "totalPrice": n, "totalPriceInclVat": round(n * (1 + r / 100), 2)}}
+    net, vat = sum(n for n, _ in items), round(sum(n * r / 100 for n, r in items), 2)
+    return {"id": 9, "documentNumber": no, "invoiceType": typ, "issueDate": "2026-12-06T00:00:00", "dueDate": "2026-12-20T00:00:00", "deliveryDate": "2026-12-06T00:00:00", "variableSymbol": "20261", "lastModifiedTimestamp": "2026-12-06T08:00:00",
+            "myCompany": {"registrationId": "51000001", "taxId": "2021000001", "address": {"businessName": "Klient KROS"}}, "partner": {"registrationId": "99000777", "taxId": "2099000777", "vatId": "SK2099000777",
+            "address": {"businessName": "Odberateľ KROS, a. s.", "street": "Krátka 2", "city": "Žilina", "postCode": "01001", "country": "Slovensko"}}, "items": [{"name": f"Položka {r} %", "amount": 1, "vatRate": r, "prices": pr(n, r)} for n, r in items],
+            "vatBreakdowns": [{"vatRate": r, "totalPrice": n, "vatTotalPrice": round(n * r / 100, 2)} for n, r in items], "prices": {"currency": "EUR", "documentPrices": {"totalPrice": net, "vatTotalPrice": vat, "totalPriceInclVat": round(net + vat, 2)}}, **k}
+
+
+def test_billing_superfaktura(monkeypatch):
+    """Faktúry zo SuperFaktúry: kľúč sa overí proti IČO a nevráti sa; faktúra príde raz, s PDF, správnou daňou a bez schválenia;
+    dobropis je záporný; zľava na celú faktúru a nulová sadzba sa označia; zmena u klienta doklad neprepíše, len sa ohlási."""
+    from app import billing, db
+    srv = _Fakt(); monkeypatch.setattr(billing, "request", srv)
+    c, u, _ = _postar_firm("Klient SF s. r. o."); b = u + "/billing"
+    assert [x["configured"] for x in C.get(b).json()] == [False] * 3
+    assert C.post(b + "/superfaktura/pull", json={}).status_code == 400
+    r = C.put(b + "/superfaktura", json={"login": "a@example.sk", "api_key": "zly-kluc-12345"})
+    assert r.status_code == 400 and "odmietnuté" in r.json()["detail"]
+    srv.ico, srv.dic = "11111111", "2099999999"
+    r = C.put(b + "/superfaktura", json={"login": "a@example.sk", "api_key": "dobry-kluc-12345"})
+    assert r.status_code == 400 and "nie je firma s IČO" in r.json()["detail"] and not C.get(b).json()[0]["configured"]      # účet inej firmy sa neuloží
+    srv.ico = "51000001"
+    r = C.put(b + "/superfaktura", json={"login": "a@example.sk", "api_key": "dobry-kluc-12345"})
+    assert r.status_code == 200 and r.json()["remote_company"] == "77" and "dobry" not in r.text + C.get(b).text
+    F = srv.sf_inv
+    srv.sf = [F(1, "2026001", [("Dizajn", 2, 100, 23), ("Kniha", 1, 40, 5)]), F(2, "D2026001", [("Vrátenie", 1, 50, 23)], "cancel"),
+              F(3, "2026002", [("Práca", 1, 100, 23)], summary={"vat_base_separate": {"23": 90}, "vat_separate": {"23": 20.7}}, amount="90.00", vat="20.70"),
+              F(4, "2026003", [("Služba", 1, 300, 0)], client={"ic_dph": "CZ12345678", "Country": {"iso": "cz", "eu": True}, "ico": "12345678", "dic": "", "name": "Česká firma"}),
+              F(5, "Z1", [("Záloha", 1, 10, 23)], "proforma")]
+    r = C.post(b + "/superfaktura/pull", json={"since": "2026-01-01"}).json()
+    assert len(r["imported"]) == 4 and not r["failed"] and not r["duplicate"], r
+    doc = {x["ext_number"]: C.get(u + f"/documents/{x['id']}").json() for x in r["imported"]}
+    a = doc["2026001"]
+    assert a["kind"] == "FV" and a["status"] == "proposed" and a["total"] == 288 and a["number"].startswith("FVX") and a["file_name"].endswith(".pdf") and a["source"] == "superfaktura" and a["date_tax"] == "2026-12-04"
+    side = lambda d, acc: round(sum(e["amount"] for e in d["entries"] if e["d"][:3] == acc) - sum(e["amount"] for e in d["entries"] if e["md"][:3] == acc), 2)
+    assert side(a, "602") == 240 and side(a, "343") == 48 and side(a, "311") == -288
+    assert a["meta"]["external"] is True and not a["meta"].get("flags")
+    n = doc["D2026001"]
+    assert n["total"] == -61.5 and abs(sum(e["amount"] * (1 if e["md"][:3] == "311" else -1) for e in n["entries"]) + 61.5) < 0.005
+    z = doc["2026002"]
+    assert z["total"] == 110.7 and "zľava na celú faktúru" in z["meta"]["flags"][0] and z["meta"]["external"] is True and abs(sum(e["amount"] for e in z["entries"]) - 110.7) < 0.005
+    e = doc["2026003"]
+    assert e["total"] == 300 and "iného členského štátu" in e["meta"]["flags"][0] and {x["vat_code"] for x in e["entries"]} <= {"VEUS", "VEUT", None}
+    assert C.post(u + f"/documents/{a['id']}/ipostar", json={}).status_code == 400              # faktúra z iného programu sa cez poštára neposiela
+    # druhé prevzatie nič nepridá; zmenu ohlási; zmazaný doklad sa nevráti
+    srv.sf[0]["Invoice"]["modified"] = "2026-12-20 10:00:00"
+    assert C.delete(u + f"/documents/{n['id']}").status_code == 200
+    r = C.post(b + "/superfaktura/pull", json={}).json()
+    assert not r["imported"] and [x["number"] for x in r["changed"]] == ["2026001"] and C.get(u + f"/documents/{a['id']}").json()["total"] == 288
+    # tá istá faktúra už nahratá inak: neprevezme sa druhý raz
+    srv.sf.append(F(6, "2026001", [("Dizajn", 1, 1, 23)]))
+    r = C.post(b + "/superfaktura/pull", json={}).json()
+    assert [x["id"] for x in r["duplicate"]] == [a["id"]] and not r["imported"]
+    # náklady sa preberajú, len keď si ich kancelária zapne
+    srv.exp = [{"Expense": {"id": "2", "name": "Nájom", "document_number": "NF7", "total": "123.0000", "amount": 100, "created": "2026-12-01", "due": "2026-12-15", "delivery": "2026-12-01", "currency": "EUR", "variable": "7", "modified": "x"},
+                "Client": {"name": "Prenajímateľ, a. s.", "ico": "99000991", "ic_dph": "SK2020999001"}, "ExpenseBasicRate": [{"tax": "23.00", "amount": "100.0000", "total": "123.0000"}]}]
+    assert not C.post(b + "/superfaktura/pull", json={}).json()["imported"]
+    assert C.put(b + "/superfaktura", json={"received": True}).status_code == 200                 # prázdny kľúč ostáva pôvodný
+    r = C.post(b + "/superfaktura/pull", json={}).json()
+    x = C.get(u + f"/documents/{r['imported'][0]['id']}").json()
+    assert x["kind"] == "FP" and x["total"] == 123 and any(v["vat_code"] == "N23" for v in x["entries"])
+    db.run("DELETE FROM billing_links"); db.commit()
+
+
+def test_billing_kros_doklado_and_odd_answers(monkeypatch):
+    """KROS Fakturácia (len vystavené, výzva na platbu sa vynechá, cudzí token neprejde), Doklado (pôvodný súbor: XML z Peppolu alebo PDF)
+    a odpovede, ktorým program nerozumie: vždy chyba, nikdy nie ticho 'nič nové', a dátum posledného prevzatia sa neposunie."""
+    from app import billing, db
+    srv = _Fakt(); monkeypatch.setattr(billing, "request", srv); monkeypatch.setattr(billing.time, "sleep", lambda s: None)
+    c, u, _ = _postar_firm("Klient KROS s. r. o."); b = u + "/billing"
+    srv.kros = [_kros_inv(myCompany={"registrationId": "99999999"})]
+    assert "patrí inej firme" in C.put(b + "/kros", json={"api_key": "token-kros-123456"}).json()["detail"]
+    srv.kros = [_kros_inv(), _kros_inv("KD1", 1, ((20.0, 23),), id=10, creditedInvoiceNumber="KF1"), _kros_inv("VP1", 2, id=11)]
+    assert C.put(b + "/kros", json={"api_key": "token-kros-123456"}).json()["account"] == "Klient KROS"
+    r = C.post(b + "/kros/pull", json={"since": "2026-01-01"}).json()
+    d = {x["ext_number"]: C.get(u + f"/documents/{x['id']}").json() for x in r["imported"]}
+    assert set(d) == {"KF1", "KD1"} and d["KF1"]["total"] == 175.5 and d["KD1"]["total"] == -24.6 and d["KD1"]["meta"]["corrects"]["number"] == "KF1", r
+    assert {e["vat_code"] for e in d["KF1"]["entries"] if e["vat_code"]} == {"V23", "V5"}
+    last = C.get(b).json()[1]["last_pull"]
+    assert last
+    # nezrozumiteľné odpovede
+    for bad in ((200, {}, b"<html>"), (200, {}, b'{"items": 1}'), (500, {}, b"")):
+        srv.bad = bad
+        r = C.post(b + "/kros/pull", json={})
+        assert r.status_code == 502, r.text
+    srv.bad = None
+    broken = _kros_inv("KF2", id=12); broken["items"][0]["prices"] = {}
+    srv.kros = [broken, _kros_inv("KF3", id=13)]
+    r = C.post(b + "/kros/pull", json={}).json()
+    assert [x["number"] for x in r["failed"]] == ["KF2"] and [x["ext_number"] for x in r["imported"]] == ["KF3"] and C.get(b).json()[1]["last_pull"] == last      # pokazená faktúra ostatné nezastaví
+    # Doklado: pôvodný súbor
+    files = {"https://subor/xml": (ROOT / "sample" / "peppol_faktura_prijata.xml").read_bytes(), "https://subor/pdf": b"%PDF-1.4 sken"}
+    monkeypatch.setattr(billing, "fetch_file", files.__getitem__)
+    srv.dk = [{"documentId": "dx", "subType": "received_invoice", "invoiceNumber": "X1"}, {"documentId": "dp", "subType": "issued_invoice", "invoiceNumber": "P1"}]
+    assert C.put(b + "/doklado", json={"api_key": "doklado-kluc-1234", "received": True}).json()["account"] == "IČO 51000001"
+    r = C.post(b + "/doklado/pull", json={"since": "2026-01-01"}).json()
+    k = {x["ext_number"]: C.get(u + f"/documents/{x['id']}").json() for x in r["imported"]}
+    assert k["X1"]["kind"] == "FP" and k["X1"]["entries"] and k["P1"]["kind"] == "FV" and k["P1"]["file_name"] == "scan.pdf" and k["P1"]["status"] == "inbox", r
+    assert not C.post(b + "/doklado/pull", json={}).json()["imported"]
+    # kľúče nejdú do exportu firmy ani k tým, ktorí smú len čítať
+    admin, s = _with_users({"readonly": c, "owner": c})
+    try:
+        assert s["readonly"].get(b).status_code in (403, 404) and s["owner"].get(b).status_code in (403, 404)
+        assert "token-kros" not in admin.get(b).text
+    finally:
+        _no_users()
+    db.run("DELETE FROM billing_links"); db.commit()
+
+
+def test_document_workspace_rows_view_and_proposal_again(tmp_path):
+    """Doklad cez celé okno (27. 12. 2026): riadky návrhu sa mažú, vracajú a pridávajú pri doklade, návrh znova povie, čo zmenil a nezahodí upozornenia,
+    XML, výpis a Word majú čitateľnú podobu, vložené PDF sa dá otvoriť, dlhé zdôvodnenie modelu sa ukladá celé."""
+    import base64
+    from app import ai, docview, engine, peppol, reader
+    c = C.post("/api/v1/companies", json={"name": "Plocha dokladu s. r. o.", "ico": "99000771", "ic_dph": "SK2099000771", "vat_payer": 1, "year": 2026}).json()
+    V = f"/api/v1/c/{c['id']}"
+    src = (ROOT / "sample" / "peppol_faktura_prijata.xml").read_bytes()
+    pdf = b"%PDF-1.4\n%%EOF"
+    att = ('<cac:AdditionalDocumentReference xmlns:cac="' + peppol.NS["cac"] + '" xmlns:cbc="' + peppol.NS["cbc"] + '"><cbc:ID>1</cbc:ID><cac:Attachment>'
+           '<cbc:EmbeddedDocumentBinaryObject mimeCode="application/pdf" filename="faktura.pdf">' + base64.b64encode(pdf).decode() + '</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>'
+           '<cac:AdditionalDocumentReference xmlns:cac="' + peppol.NS["cac"] + '" xmlns:cbc="' + peppol.NS["cbc"] + '"><cbc:ID>2</cbc:ID><cac:Attachment>'
+           '<cbc:EmbeddedDocumentBinaryObject mimeCode="application/pdf" filename="skript.pdf">' + base64.b64encode(b"<script>alert(1)</script>").decode() + '</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>').encode()
+    cut = src.index(b"<cac:AccountingSupplierParty")
+    xml = src[:cut] + att + src[cut:]
+    d = C.post(V + "/inbox?filename=fa.xml", content=xml).json()
+    did, D = d["id"], V + f"/documents/{d['id']}"
+    assert d["kind"] == "FP" and len(d["entries"]) == 4
+    # ---- čitateľná podoba
+    v = C.get(D + "/view").json()
+    assert v["kind"] == "invoice" and v["number"] == "2026120045" and v["total"] == 1574.4 and [x["name"] for x in v["files"]] == ["faktura.pdf", "skript.pdf"]
+    r = C.get(D + "/attachment/0")
+    assert r.content == pdf and r.headers["content-type"] == "application/pdf" and "sandbox" in r.headers["content-security-policy"]
+    r = C.get(D + "/attachment/1")          # čo sa tvári ako PDF a nie je ním, sa v okne neotvorí
+    assert r.headers["content-type"] == "application/octet-stream" and r.headers["content-disposition"].startswith("attachment")
+    assert C.get(D + "/attachment/2").status_code == 404
+    s = C.get(D + "/view?source=1").json()["text"]
+    assert "<cbc:ID>2026120045</cbc:ID>" in s and "ns0:" not in s
+    st = docview.view((ROOT / "sample" / "vypis_camt053_2026-11.xml").read_bytes(), "v.xml")
+    assert st["kind"] == "statement" and len(st["rows"]) == 7 and st["income"] == 12300 and st["expense"] == 3682.59
+    w = docview.view((ROOT / "sample" / "ai" / "faktura_preklady.docx").read_bytes(), "f.docx")
+    assert w["kind"] == "sheet" and any("rows" in b for b in w["blocks"])
+    assert docview.view(b"<a><b>1</b></a>", "x.xml")["kind"] == "text" and docview.view(b"<a><b>", "x.xml")["kind"] == "text" and docview.view(None, "x")["kind"] == "none"
+    assert docview.view(b"%PDF-1.7", "bez pripony")["kind"] == "pdf"
+    # ---- mazanie, vrátenie a pridanie riadkov
+    last = d["entries"][-1]
+    assert C.delete(V + f"/entries/{last['id']}").status_code == 200
+    rows = C.get(D).json()["entries"]
+    assert len(rows) == 3
+    x = C.put(D + "/entries", json={"entries": []}).json()
+    assert x["status"] == "inbox" and x["entries"] == []
+    x = C.put(D + "/entries", json={"entries": rows}).json()
+    key = lambda e: (e["date"], e["text"], e["md"], e["d"], e["amount"], e["vat_code"], e["vat_part"], e["partner_id"], e["ref"], e["pp"])
+    assert x["status"] == "proposed" and [key(e) for e in x["entries"]] == [key(e) for e in rows] and all(e["status"] == "draft" for e in x["entries"])
+    assert C.put(D + "/entries", json={"entries": [{**rows[0], "partner_id": 1}]}).status_code == 404          # partner inej firmy
+    assert len(C.get(D).json()["entries"]) == 3
+    assert C.put(D + "/entries", json={}).status_code == 400
+    C.put(D + "/entries", json={"entries": []})
+    e = C.post(V + "/entries", json={"doc_id": did, "date": "2026-12-01", "text": "Nájom", "md": "518", "d": "321", "amount": 1200, "vat_code": "N23", "partner_id": d["partner_id"], "ref": d["vs"], "with_vat": True})
+    x = C.get(D).json()
+    assert e.status_code == 200 and x["status"] == "proposed" and [(r["md"], r["d"], r["amount"], r["vat_part"]) for r in x["entries"]] == [("518", "321", 1200, "Z"), ("343", "321", 276, "D")]
+    C.post(V + "/entries", json={"doc_id": did, "date": "2026-12-01", "text": "bez kódu", "md": "518", "d": "321", "amount": 5, "with_vat": True})
+    assert len(C.get(D).json()["entries"]) == 3
+    # posledný riadok návrhu: doklad ide späť medzi doklady na spracovanie
+    for r in C.get(D).json()["entries"]:
+        C.delete(V + f"/entries/{r['id']}")
+    assert C.get(D).json()["status"] == "inbox"
+    # ---- návrh znova: rovnaký výsledok sa povie, upozornenia z faktúry ostávajú
+    a1 = C.post(D + "/propose").json()
+    assert a1["proposal"]["before"] == 0 and a1["proposal"]["after"] == 4 and not a1["proposal"]["same"]
+    a2 = C.post(D + "/propose").json()
+    assert a2["proposal"]["same"] and a2["proposal"]["before"] == a2["proposal"]["after"] == 4
+    pre = xml.replace(b"2026120045", b"2026120099").replace(b"<cbc:PayableAmount", b'<cbc:PrepaidAmount currencyID="EUR">100.00</cbc:PrepaidAmount><cbc:PayableAmount')
+    z = C.post(V + "/inbox?filename=fb.xml", content=pre).json()
+    assert "preddavok" in z["ai_note"] and z["ai_conf"] <= 0.5
+    z = C.post(V + f"/documents/{z['id']}/propose").json()
+    assert "preddavok" in z["ai_note"] and z["ai_conf"] <= 0.5
+    # ---- zdôvodnenie modelu sa ukladá celé, veľmi dlhé sa skráti viditeľne na konci slova
+    long = "Prvý riadok je nájomné podľa zmluvy, preto účet 518. " * 30
+    old, ask = engine.config(), engine.ask
+    assert C.patch(V, json={"ai_read": 1}).status_code == 200
+    try:
+        C.put("/api/v1/ai", json={"engine": "replay", "replay": str(tmp_path)})
+        engine.ask = lambda *a, **k: {"lines": [{"account": "518", "base": 1280, "vat_code": "N23", "rate": 23, "text": "Nájom"}], "confidence": 0.9, "note": long}
+        y = C.post(D + "/propose").json()
+        assert y["proposal"]["before"] == 4 and y["proposal"]["after"] == 2 and long.strip() in y["ai_note"] and len(long) > 1500
+    finally:
+        engine.ask = ask
+        C.put("/api/v1/ai", json={"engine": "off", "replay": ""})
+    assert reader.cut("jedna dva tri", 9) == "jedna …" and reader.cut("jedna", 9) == "jedna"
+    assert C.post(D + "/post", json={"force": True}).status_code == 200
+    assert C.put(D + "/entries", json={"entries": []}).status_code == 400 and C.post(D + "/propose").status_code == 400
+
+
+def test_suggestions_for_records_from_a_document():
+    """Návrhy do evidencií pri doklade: z čítania modelom aj z riadkov, založený záznam sa pripojí, odmietnutý návrh sa nevracia, nič sa nezakladá samo."""
+    from app import db, reader, suggest
+    c = C.post("/api/v1/companies", json={"name": "Evidencie s. r. o.", "ico": "99000772", "ic_dph": "SK2099000772", "vat_payer": 1, "year": 2026}).json()
+    V = f"/api/v1/c/{c['id']}"
+    got = reader.clean({"type": "invoice", "summary": "x" * 900, "records": [
+        {"obj": "asset", "why": "stroj", "fields": {"name": "Laserová rezačka", "cost": "4200,50", "date_in": "2026-12-05", "tax_group": 2, "account": "022", "cudzie": "x"}},
+        {"obj": "vehicle", "fields": {"plate": "ba 123-xy", "name": "Škoda", "category": "M9", "ccm": "1968", "fuel": "std", "first_registration": "nie"}},
+        {"obj": "schedule", "fields": {"kind": "op_lease", "amount": 400, "n": 24, "first_due": "2027-01-15"}}, {"obj": "schedule", "fields": {"kind": "iné", "amount": 1}}, {"obj": "účet"}, "text"]})
+    assert len(got["summary"]) == 900 and [r["obj"] for r in got["records"]] == ["asset", "vehicle", "schedule"]
+    assert got["records"][0]["fields"] == {"name": "Laserová rezačka", "cost": 4200.5, "date_in": "2026-12-05", "tax_group": 2, "account": "022"}
+    assert got["records"][1]["fields"] == {"plate": "BA123XY", "name": "Škoda", "dmv_ccm": 1968.0, "dmv_fuel": "std"}
+    d = C.post(V + "/documents", json={"kind": "FP", "partner": "Dodávateľ strojov", "ext_number": "S1", "date_issue": "2026-12-05", "lines": [{"account": "042", "base": 4200.5, "vat_code": "N23", "text": "Vozidlo Škoda BA123XY"}]}).json()
+    D = V + f"/documents/{d['id']}"
+    s = {x["obj"]: x for x in C.get(D).json()["suggest"]}
+    assert s["asset"]["source"] == "program" and s["asset"]["fields"]["cost"] == 4200.5 and s["asset"]["fields"]["account"] == "022" and s["vehicle"]["fields"]["plate"] == "BA123XY" and "schedule" not in s
+    assert not C.get(V + "/assets").json()["rows"] and not C.get(V + "/vehicles").json()       # návrh sám nič nezaloží
+    db.run("UPDATE documents SET meta=? WHERE id=?", (json.dumps({"read": {"type": "invoice", "records": got["records"]}}), d["id"])); db.commit()
+    s = {x["obj"]: x for x in C.get(D).json()["suggest"]}
+    assert s["asset"]["source"] == "ai" and s["asset"]["fields"]["acc_months"] == 72 and s["schedule"]["fields"]["n"] == 24
+    a = C.post(V + "/assets", json={**{k: s["asset"]["fields"][k] for k in ("name", "cost", "date_in", "account", "tax_group", "acc_months")}}).json()["asset"]["id"]
+    C.post(V + "/links", json={"obj": "asset", "obj_id": a, "doc_id": d["id"]})
+    v = C.post(V + "/vehicles", json={"plate": "BA123XY", "name": "Škoda", "asset_id": a}).json()["id"]
+    assert C.post(V + "/links", json={"obj": "vehicle", "obj_id": v, "doc_id": d["id"]}).status_code == 200
+    x = C.get(D).json()
+    assert [q["obj"] for q in x["suggest"]] == ["schedule"] and {q["obj"]: q["label"] for q in x["links"]}["vehicle"] == "BA123XY Škoda"
+    assert C.post(D + "/suggest", json={"obj": "schedule"}).json()["suggest"] == [] and C.post(D + "/suggest", json={"obj": "iné"}).status_code == 400
+    assert [q["obj"] for q in C.post(D + "/suggest", json={"obj": "schedule", "off": False}).json()["suggest"]] == ["schedule"]
+    assert C.delete(V + f"/vehicles/{v}").status_code == 200 and "vehicle" not in {q["obj"] for q in C.get(D).json()["links"]}
+
+
+def test_own_invoice_of_the_next_year_starts_its_series_at_one():
+    """Faktúra vystavená mimo programu, nahratá v decembri a vystavená v januári: poradové číslo nového roka je 0001."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ai_samples_fvx", ROOT / "tools" / "ai_samples.py"); smp = importlib.util.module_from_spec(spec); spec.loader.exec_module(smp)
+    me = {"name": "Rad FVX s. r. o.", "addr": "Skúšobná 1, 811 01 Bratislava", "ico": "99000773", "dic": "2099000773", "ic_dph": "SK2099000773"}
+    cus = {"name": "Ateliér Kocka, s. r. o.", "addr": "Kupecká 3, 917 01 Trnava", "ico": "99000301", "dic": "2099000301", "ic_dph": "SK2099000301"}
+    c = C.post("/api/v1/companies", json={"name": me["name"], "ico": me["ico"], "dic": me["dic"], "ic_dph": me["ic_dph"], "vat_payer": 1, "year": 2026}).json()
+    V = f"/api/v1/c/{c['id']}"
+    for n, want in (("2031001", "FVX2031-0001"), ("2031002", "FVX2031-0002")):
+        d = C.post(V + f"/inbox?filename={n}.pdf", content=smp.invoice("Faktúra", n, me, cus, "2031-01-04", "2031-01-18", [("Projekt", 1000.0, 23)], n)).json()
+        r = C.post(V + f"/documents/{d['id']}/read?wait=1&model=0")
+        assert r.status_code == 200, r.text
+        assert C.get(V + f"/documents/{d['id']}").json()["number"] == want
+
+
+def test_heic_and_tiff_photos_are_shown_and_read_as_jpeg():
+    """Fotka HEIC z iPhonu a TIFF: obrazovka ich dostane ako JPEG a tým istým prevodom idú modelu (do 27. 12. 2026 každé HEIC skončilo „Obrázok sa nedá otvoriť“)."""
+    import io
+    import pytest
+    from PIL import Image
+    from app import reader
+    pytest.importorskip("pillow_heif").register_heif_opener()
+    c = C.post("/api/v1/companies", json={"name": "Fotky s. r. o.", "ico": "99000774", "year": 2026}).json()
+    V = f"/api/v1/c/{c['id']}"
+    for fmt, name, kind in (("HEIF", "blok.heic", "heic"), ("TIFF", "blok.tiff", "image"), ("MPO", "blok.jpg", "image")):
+        b = io.BytesIO(); Image.new("RGB", (640, 480), "white").save(b, fmt)
+        assert reader.sniff(b.getvalue(), name) == kind and reader.image_jpeg(b.getvalue(), kind == "heic")[:3] == b"\xff\xd8\xff"
+        d = C.post(V + f"/inbox?filename={name}", content=b.getvalue()).json()
+        r = C.get(V + f"/documents/{d['id']}/file?jpeg=1")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and Image.open(io.BytesIO(r.content)).size == (640, 480)
+    d = C.post(V + "/inbox?filename=zly.tiff", content=b"II*\x00" + b"x" * 50).json()
+    assert C.get(V + f"/documents/{d['id']}/file?jpeg=1").status_code == 400
+
+
+# ------------------------------------------------------------------ 27. 12. 2026 večer: osobné auto a DPH (§ 85n), evidencie z odpovede modelu, zmluvy, dobropis
+def _samples():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ai_samples_reg", ROOT / "tools" / "ai_samples.py"); smp = importlib.util.module_from_spec(spec); spec.loader.exec_module(smp)
+    return smp
+
+
+_Z = {"n": 0}
+
+
+def _firm(name, **kw):
+    _Z["n"] += 1
+    ico = f"990008{_Z['n']:02d}"
+    c = C.post("/api/v1/companies", json={"name": name, "ico": ico, "dic": f"20{ico}", "ic_dph": f"SK20{ico}", "vat_payer": 1, "year": 2026, **kw}).json()
+    from app import db
+    return db.one("SELECT * FROM companies WHERE id=?", (c["id"],)), f"/api/v1/c/{c['id']}"
+
+
+def _inbox_doc(V, lines, records=None, partner="Autosalón Vzor, s. r. o.", date="2026-12-18", sign=1, **meta):
+    """Prijatý doklad s prečítanými riadkami [(text, základ, sadzba)] a záznamami z čítania, zatiaľ bez návrhu."""
+    from app import db, ledger
+    cid = int(V.rsplit("/", 1)[1])
+    ls = [{"name": t, "base": sign * b, "rate": r, "vat": round(sign * b * r / 100, 2)} for t, b, r in lines]
+    pid = ledger.get_or_create_partner(cid, {"name": partner})
+    _Z["n"] += 0
+    _Z["doc"] = _Z.get("doc", 0) + 1
+    did = ledger.create_document(cid, {"kind": "FP", "status": "inbox", "source": "upload", "partner_id": pid, "ext_number": f"AUT{_Z['doc']}", "vs": f"77{_Z['doc']:04d}", "date_issue": date, "date_tax": date,
+                                       "total": round(sum(x["base"] + x["vat"] for x in ls), 2), "text": lines[0][0],
+                                       "meta": {"lines": ls, "total_net": round(sum(x["base"] for x in ls), 2), "read": {"type": "invoice", "records": records or [], "summary": ""}, **meta}})
+    db.commit()
+    return did
+
+
+_CAR = [{"obj": "vehicle", "fields": {"name": "Škoda Octavia Combi", "dmv_cat": "M1"}}]
+
+
+def _in_english(texts):
+    """Každý text má anglický preklad: priamo, alebo podľa šablóny s miestami (tak ho hľadá aj obrazovka)."""
+    import importlib.util, re as _re
+    spec = importlib.util.spec_from_file_location("i18n_tool2", ROOT / "tools" / "i18n.py"); tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+    srv = tool.dictionary("i18n_en_srv.js")
+    rx = [_re.compile("^" + "(.*?)".join(_re.escape(x) for x in _re.split(r"\{\d+\}", k)) + "$", _re.S) for k in srv if _re.search(r"\{\d+\}", k) and sum(ch.isalpha() for ch in _re.sub(r"\{\d+\}", "", k)) >= 12]
+    return [t for t in texts if t and t not in srv and not any(r.match(t) for r in rx)]
+
+
+def _said(x):
+    """Upozornenia návrhu (za POZOR) a upozornenia pri otvorenom doklade."""
+    note = x["ai_note"] or ""
+    return [*(note.split(" | POZOR: ", 1)[1].split("; ") if " | POZOR: " in note else []), *(p for p in note.split(" | POZOR: ")[0].split("; ") if p.startswith(("vozidlo ", "dobropis "))), x["car"]["warn"], *x["car"]["hints"]]
+
+
+def _rows_of(d):
+    return [(e["md"], e["d"], e["amount"], e["vat_code"], e["vat_part"]) for e in d["entries"]]
+
+
+def _with_model(answer, fn):
+    """Spustí fn s modelom, ktorý na predkontáciu odpovie answer (dict alebo funkcia z textu otázky)."""
+    from app import engine
+    import tempfile as _t
+    ask = engine.ask
+    seen = []
+    def fake(purpose, system, parts, **k):
+        seen.append(system)
+        return json.loads(json.dumps(answer))
+    try:
+        C.put("/api/v1/ai", json={"engine": "replay", "replay": _t.gettempdir()})
+        engine.ask = fake
+        return fn(), seen
+    finally:
+        engine.ask = ask
+        C.put("/api/v1/ai", json={"engine": "off", "replay": ""})
+
+
+def test_passenger_car_half_deduction_from_document_to_vat_return_and_asset_card(tmp_path):
+    """Faktúra za auto M1, základ 28 000, DPH 6 440, dodanie 18. 12. 2026. Ručne podľa § 85n ods. 1: odpočet 50 % = 3 220, neodpočítaných 3 220 zvyšuje
+    cenu na 31 220. To isté po čítaní bez modelu, s modelom, ktorý vráti celú sumu s N0, aj s modelom, ktorý odpovie správne."""
+    smp = _samples()
+    c, V = _firm("Auto polovica s. r. o.", iban="SK8002000000001000000801")
+    me = {"name": c["name"], "addr": "Skúšobná 5, 811 01 Bratislava", "ico": c["ico"], "dic": c["dic"], "ic_dph": c["ic_dph"]}
+    files = smp.registers(tmp_path, me)
+    want = [("042", "321", 28000, "N23", "Z"), ("042", "321", 3220, "N23", "N"), ("343", "321", 3220, "N23", "D")]
+    # ---- bez modelu: text PDF, slová a VIN stačia na účet 042 aj na rozdelenie dane (predtým 518 a plný odpočet)
+    d = C.post(V + "/inbox?filename=faktura_auto.pdf", content=files["faktura_auto.pdf"]).json()
+    assert C.post(V + f"/documents/{d['id']}/read?wait=1&model=0").status_code == 200
+    x = C.get(V + f"/documents/{d['id']}").json()
+    assert _rows_of(x) == want and "50 %" in x["ai_note"] and "kategória vozidla" not in x["ai_note"], x["ai_note"]
+    q = next(q for q in x["suggest"] if q["obj"] == "vehicle"); assert q["source"] == "program" and (q["fields"]["plate"], q["fields"]["vin"], q["fields"]["dmv_cat"]) == ("BA883XY", "TMBSKUSKA26000001", "M1")
+    C.delete(V + f"/documents/{d['id']}")
+    # ---- čítanie modelom (záznam odpovede s kódmi aj s popisom) a návrh pravidiel
+    C.patch(V, json={"ai_read": 1})
+    try:
+        C.put("/api/v1/ai", json={"engine": "replay", "replay": str(tmp_path / "zaznamy")})
+        d = C.post(V + "/inbox?filename=faktura_auto.pdf", content=files["faktura_auto.pdf"]).json()
+        C.post(V + f"/documents/{d['id']}/read?wait=1")
+    finally:
+        C.put("/api/v1/ai", json={"engine": "off", "replay": ""})
+    D = V + f"/documents/{d['id']}"
+    x = C.get(D).json()
+    assert _rows_of(x) == want and x["total"] == 34440 and all(q in x["ai_note"] for q in ("§ 85n ods. 1", "ods. 4", "ods. 5", "ods. 9")), x["ai_note"]
+    assert "kategória vozidla na doklade nie je" not in x["ai_note"] and x["car"] == {"warn": None, "hints": [], "recalc": None} and not x["suggest_lost"]
+    s = {q["obj"]: q["fields"] for q in x["suggest"]}
+    assert s["asset"]["cost"] == 31220 and s["asset"]["account"] == "022"
+    assert s["vehicle"] == {"plate": "BA883XY", "name": "Škoda Octavia Combi 2.0 TDI", "dmv_cat": "M1", "dmv_first_reg": "2026-12-18", "dmv_ccm": 1968, "dmv_kw": 110, "dmv_fuel": "std", "vin": "TMBSKUSKA26000001"}
+    # ---- model navrhne celú sumu s N0, vlastné rozdelenie, alebo účet 518: program vráti riadky podľa dokladu a povie to
+    for bad in ([{"account": "042", "base": 34440, "vat_code": "N0", "rate": 0, "text": "Škoda Octavia"}],
+                [{"account": "042", "base": 28000, "vat_code": "N23", "rate": 23, "vat": 3220}, {"account": "042", "base": 3220, "vat_code": "N0", "rate": 0}],
+                [{"account": "042", "base": 31220, "vat_code": "N0", "rate": 0}, {"account": "343", "base": 3220, "vat_code": "N0", "rate": 0}],
+                [{"account": "518", "base": 28000, "vat_code": "N23", "rate": 23}]):
+        x, seen = _with_model({"lines": bad, "confidence": 0.9, "note": "Odpočet je podľa § 49 ods. 2 vylúčený."}, lambda: C.post(D + "/propose").json())
+        assert _rows_of(x) == want and "program ich nahradil" in x["ai_note"], (bad, _rows_of(x), x["ai_note"])
+    assert "§ 85n" in seen[0] and "nikdy celú sumu s kódom N0" in seen[0]
+    x, _ = _with_model({"lines": [{"account": "022", "base": 28000, "vat_code": "N23", "rate": 23, "text": "Auto"}], "confidence": 0.9, "note": "Auto na 022."}, lambda: C.post(D + "/propose").json())
+    assert _rows_of(x) == [("022", *r[1:]) if r[0] == "042" else r for r in want] and "program ich nahradil" not in x["ai_note"] and "§ 85n" in x["ai_note"]
+    x = C.post(D + "/propose").json()
+    assert _rows_of(x) == want
+    assert not (miss := _in_english(_said(x))), miss
+    # ---- karta majetku z návrhu, schválenie, priznanie, kontrolný výkaz a odpisy z ceny 31 220
+    a = C.post(V + "/assets", json={**{k: s["asset"][k] for k in ("name", "cost", "date_in", "account")}, "acc_months": 48, "tax_group": 1}).json()["asset"]
+    C.post(V + "/links", json={"obj": "asset", "obj_id": a["id"], "doc_id": d["id"]})
+    assert C.get(D).json()["car"]["hints"] == []
+    r = C.post(D + "/post", json={}).json()
+    assert r["status"] == "posted", r
+    v = C.get(V + "/vat/2026-12").json()
+    assert v["dph"]["rows"]["r21"] == 3220 and v["dph"]["rows"]["r17"] == 0 and v["dph"]["rows"]["r33"] == 3220 and v["dph"]["rows"]["r32"] == 0, v["dph"]["rows"]
+    b2 = v["kv"]["sections"]["B2"]
+    assert len(b2) == 1 and (b2[0]["z"], b2[0]["d"], b2[0]["o"]) == (28000, 6440, 3220)
+    assert 'Z="28000" D="6440" S="23" O="3220"' in C.get(V + "/vat/2026-12/kv.xml").text
+    tb = {q["account"]: q for q in C.get(V + "/reports/trial-balance").json()["rows"]}
+    assert a["cost"] == 31220 and any(k.startswith("042") and round(q["md"] - q["d"], 2) == 31220 for k, q in tb.items()), tb
+    card = next(q for q in C.get(V + "/assets").json()["rows"] if q["id"] == a["id"])
+    assert card["cost"] == 31220
+
+
+def test_passenger_car_recalculation_after_the_vehicle_is_created():
+    """Vozidlo založené z dokladu s iným režimom: riadky sa samy nezmenia, doklad ponúkne prepočet; pôvodné riadky sa dajú vrátiť. Celá suma s N0
+    zo staršieho návrhu sa vie rozložiť späť podľa dokladu. Upozornenie pri plnom odpočte a pri N0 zastaví aj schválenie."""
+    from app import db, ledger
+    _, V = _firm("Auto prepočet s. r. o.")
+    half = [("042", "321", 28000, "N23", "Z"), ("042", "321", 3220, "N23", "N"), ("343", "321", 3220, "N23", "D")]
+    did = _inbox_doc(V, [("Škoda Octavia Combi", 28000, 23)], _CAR); D = V + f"/documents/{did}"
+    x = C.post(D + "/propose").json(); assert _rows_of(x) == half and x["car"]["recalc"] is None
+    v = C.post(V + "/vehicles", json={"plate": "BA111CC", "name": "Octavia", "dmv_cat": "M1", "vat_pct": 100, "tax_pct": 100}).json()
+    a = C.post(V + "/assets", json={"name": "Octavia", "cost": 31220, "date_in": "2026-12-18", "account": "022", "acc_months": 48, "tax_group": 1}).json()["asset"]["id"]
+    for o, i in (("vehicle", v["id"]), ("asset", a)):
+        C.post(V + "/links", json={"obj": o, "obj_id": i, "doc_id": did})
+    x = C.get(D).json(); q = x["car"]["recalc"]
+    assert _rows_of(x) == half and (q["plate"], q["vat_pct"], q["now"], q["new"], q["same"]) == ("BA111CC", 100, 3220, 6440, False)
+    y = C.post(D + "/vehicle-rows", json={"vehicle_id": v["id"]}).json()
+    assert _rows_of(y) == [("042", "321", 28000, "N23", "Z"), ("343", "321", 6440, "N23", "D")] and y["car"]["recalc"] is None and y["car"]["warn"] is None
+    assert {e["vehicle"] for e in y["entries"]} == {"BA111CC"} and "31 220,00" in y["car"]["hints"][0] and "28 000,00" in y["car"]["hints"][0]       # karta má starú cenu
+    z = C.put(D + "/entries", json={"entries": x["entries"]}).json(); assert _rows_of(z) == half and z["car"]["recalc"]["new"] == 6440
+    C.patch(V + f"/vehicles/{v['id']}", json={"vat_pct": 0})
+    y = C.post(D + "/vehicle-rows", json={"vehicle_id": v["id"]}).json()
+    assert _rows_of(y) == [("042", "321", 28000, "N23", "Z"), ("042", "321", 6440, "N23", "N")] and y["car"] ["warn"] is None
+    C.patch(V + f"/vehicles/{v['id']}", json={"vat_pct": 50})
+    y = C.post(D + "/vehicle-rows", json={"vehicle_id": v["id"]}).json(); assert _rows_of(y) == half
+    # účet zmenený len na riadku základu: program na to upozorní
+    C.patch(V + f"/entries/{y['entries'][0]['id']}", json={"md": "022"}); q = C.get(D).json()["car"]; assert "účte 042, jej základ na účte 022" in q["hints"][0] and q["recalc"] is None and not _in_english(q["hints"])
+    C.patch(V + f"/entries/{y['entries'][0]['id']}", json={"md": "042"})
+    # ten istý režim: riadky sa len priradia k vozidlu
+    d2 = _inbox_doc(V, [("Renault Clio", 20000, 23)], [{"obj": "vehicle", "fields": {"name": "Renault Clio", "dmv_cat": "M1"}}]); C.post(V + f"/documents/{d2}/propose")
+    w = C.post(V + "/vehicles", json={"plate": "BA222CC", "name": "Clio"}).json(); C.post(V + "/links", json={"obj": "vehicle", "obj_id": w["id"], "doc_id": d2})
+    q = C.get(V + f"/documents/{d2}").json()["car"]["recalc"]; assert q["same"] and q["now"] == q["new"] == 2300
+    # starší návrh: 34 440 s N0 - upozornenie, otázka pri schválení, hromadné schválenie doklad preskočí, prepočet ho rozloží
+    C.put(D + "/entries", json={"entries": [{"date": "2026-12-18", "md": "042", "d": "321", "amount": 34440, "vat_code": "N0", "vat_part": "Z", "text": "Auto", "partner_id": x["partner_id"], "ref": x["vs"]}]})
+    y = C.get(D).json(); assert "bez odpočtu DPH" in y["car"]["warn"]
+    assert "bez odpočtu DPH" in C.post(D + "/post", json={}).json()["needs_confirm"] and C.get(D).json()["status"] == "proposed"
+    s = C.post(V + "/documents-bulk/post", json={"ids": [did]}).json()["skipped"]; assert "§ 85n" in s[0]["reason"]
+    y = C.post(D + "/vehicle-rows", json={"vehicle_id": v["id"]}).json(); assert _rows_of(y) == half and y["car"]["warn"] is None
+    # plný odpočet pri aute s režimom 50 %
+    C.put(D + "/entries", json={"entries": [{"date": "2026-12-18", "md": m, "d": "321", "amount": n, "vat_code": "N23", "vat_part": p, "text": "Auto", "partner_id": x["partner_id"], "ref": x["vs"]} for m, n, p in (("042", 28000, "Z"), ("343", 6440, "D"))]})
+    y = C.get(D).json(); assert "plný odpočet DPH" in y["car"]["warn"] and y["car"]["recalc"]["new"] == 3220
+    # zaúčtovaný doklad sa neponúka ani neprepočíta; vozidlo inej firmy sa nedá použiť
+    C.post(D + "/vehicle-rows", json={"vehicle_id": v["id"]}); assert C.post(D + "/post", json={}).json()["status"] == "posted"
+    assert C.get(D).json()["car"] == {"warn": None, "hints": [], "recalc": None} and C.post(D + "/vehicle-rows", json={"vehicle_id": v["id"]}).status_code == 400
+    _, W = _firm("Auto cudzie s. r. o."); other = C.post(W + "/vehicles", json={"plate": "BA333CC"}).json()["id"]
+    assert C.post(V + f"/documents/{d2}/vehicle-rows", json={"vehicle_id": other}).status_code == 404
+    # karta majetku založená, riadok ostal v náklade
+    d3 = _inbox_doc(V, [("Zariadenie dielne", 4800, 23)]); C.put(V + f"/documents/{d3}/entries", json={"entries": [{"date": "2026-12-18", "md": m, "d": "321", "amount": n, "vat_code": "N23", "vat_part": p, "text": "Zariadenie"} for m, n, p in (("518", 4800, "Z"), ("343", 1104, "D"))]})
+    a3 = C.post(V + "/assets", json={"name": "Zariadenie", "cost": 4800, "date_in": "2026-12-18", "account": "022", "acc_months": 72, "tax_group": 2}).json()["asset"]["id"]
+    C.post(V + "/links", json={"obj": "asset", "obj_id": a3, "doc_id": d3})
+    assert "stále v náklade (účet 518)" in C.get(V + f"/documents/{d3}").json()["car"]["hints"][0]
+
+
+def test_passenger_car_boundaries():
+    """Kedy sa § 85n nepoužije alebo sa použije inak: N1, dodanie pred 1. 1. 2026 a po 30. 6. 2028, neplatiteľ, tovar na predaj, samozdanenie, dobropis,
+    nájom, služby a tovar k vozidlu z evidencie, viac áut na jednom doklade, pravidlo firmy bez odpočtu."""
+    from app import cars, db
+    assert [cars.category(x) for x in ("M1", "M1 osobné", "m1g", "L3e-A2", "N1", "iné", None)] == ["M1", "M1", "M1", "L3e", "N1", None, None]
+    _, V = _firm("Auto hranice s. r. o.")
+    heard = []
+    def prop(did):
+        x = C.post(V + f"/documents/{did}/propose").json(); heard.extend(_said(x)); return x
+    amounts = lambda x: [(r[0], r[2], r[4]) for r in _rows_of(x)]
+    full = [("042", 20000, "Z"), ("343", 4600, "D")]
+    n1 = [{"obj": "vehicle", "fields": {"name": "Peugeot Partner", "dmv_cat": "N1"}}]
+    x = prop(_inbox_doc(V, [("Peugeot Partner", 20000, 23)], n1)); assert amounts(x) == full and "85n" not in x["ai_note"] and x["car"]["warn"] is None
+    assert next(q for q in x["suggest"] if q["obj"] == "vehicle")["fields"]["vat_pct"] == 100
+    x = prop(_inbox_doc(V, [("Nákladné vozidlo Iveco", 20000, 23)])); assert amounts(x) == full and "85n" not in x["ai_note"]
+    x = prop(_inbox_doc(V, [("Škoda Octavia", 20000, 23)], _CAR, date="2025-12-30")); assert amounts(x) == full and "pred 1. 1. 2026" in x["ai_note"] and x["car"]["warn"] is None
+    x = prop(_inbox_doc(V, [("Škoda Octavia", 20000, 23)], _CAR, date="2028-06-30")); assert amounts(x)[1] == ("042", 2300, "N")
+    x = prop(_inbox_doc(V, [("Škoda Octavia", 20000, 23)], _CAR, date="2028-07-01")); assert amounts(x) == full
+    x = prop(_inbox_doc(V, [("Motocykel", 9000, 23)], [{"obj": "vehicle", "fields": {"name": "Motocykel", "dmv_cat": "L3e"}}])); assert amounts(x) == [("042", 9000, "Z"), ("042", 1035, "N"), ("343", 1035, "D")]
+    # nepárny cent: 50 % z 2 300,01 je 1 150,01 a zvyšok 1 150,00, spolu presne daň z dokladu
+    x = prop(_inbox_doc(V, [("Osobný automobil", 10000.04, 23)], _CAR)); assert sum(r[2] for r in _rows_of(x)[1:]) == 2300.01 and x["total"] == 12300.05
+    # auto a doplnky na jednej faktúre, dve sadzby; iný majetok na tom istom doklade ostane s plným odpočtom
+    recs = _CAR + [{"obj": "asset", "fields": {"name": "Škoda Octavia Combi", "cost": 28000}}, {"obj": "asset", "fields": {"name": "Kompresor dielenský", "cost": 2000}}]
+    x = prop(_inbox_doc(V, [("Škoda Octavia Combi", 28000, 23), ("Zimné pneumatiky", 400, 23), ("Kompresor dielenský", 2000, 23)], recs))
+    assert [r for r in amounts(x) if r[2] != "Z"] == [("042", 3220, "N"), ("343", 3220, "D"), (amounts(x)[3][0], 46, "N"), ("343", 46, "D"), ("343", 460, "D")], amounts(x)
+    # nepatrí sem: doprava autom, servis neznámeho auta, prenájom plochy
+    for t in ("Doprava automobilom Bratislava - Košice", "Servis vozidla Škoda", "Reklama na vozidle", "Mesačný prenájom garáže pre vozidlo", "Diely pre automobilový priemysel", "Autorská odmena"):
+        x = prop(_inbox_doc(V, [(t, 3000, 23)], partner="Služby Vzor " + t[:3])); assert not any(r[4] == "N" for r in _rows_of(x)) and "85n" not in x["ai_note"], t
+    # tovar na ďalší predaj (131) nie je dlhodobý majetok
+    m = C.post(V + "/rules", json={"pattern": "auto na predaj*", "account": "131", "name": "Autá na predaj"}); assert m.status_code == 200, m.text
+    x = prop(_inbox_doc(V, [("Auto na predaj Škoda Octavia", 20000, 23)], _CAR, partner="Iný autosalón")); assert amounts(x) == [("131", 20000, "Z"), ("343", 4600, "D")] and x["car"]["warn"] is None
+    # pravidlo firmy bez odpočtu platí, ale program naň upozorní
+    C.post(V + "/rules", json={"pattern": "auto lekára*", "account": "042", "vat_code": "N0", "name": "Bez nároku"})
+    x = prop(_inbox_doc(V, [("Auto lekára Škoda Octavia", 20000, 23)], _CAR, partner="Tretí autosalón")); assert amounts(x) == [("042", 24600, "Z")] and "nemá nárok" in x["ai_note"] and "bez odpočtu" in x["car"]["warn"]
+    # nájom: dlhodobý 50 %, bez náznaku dĺžky len upozornenie
+    x = prop(_inbox_doc(V, [("Operatívny lízing osobného automobilu 12/2026", 400, 23)], partner="Lízing Vzor")); assert amounts(x) == [("518", 400, "Z"), ("518", 46, "N"), ("343", 46, "D")] and "ods. 2" in x["ai_note"] and not any(e["pp"] for e in x["entries"])
+    x = prop(_inbox_doc(V, [("Prenájom automobilu 3 dni", 150, 23)], partner="Požičovňa Vzor")); assert not any(r[4] == "N" for r in _rows_of(x)) and "krátkodobý" in x["ai_note"] and x["car"]["warn"] is None
+    # samozdanenie: návrh ostane, rozdelenie je na účtovníkovi
+    from app import ledger
+    de = _inbox_doc(V, [("Škoda Octavia", 20000, 0)], _CAR, partner="Autohaus Muster GmbH"); db.run("UPDATE partners SET country='DE', ic_dph='DE999999999' WHERE name='Autohaus Muster GmbH'"); db.commit()
+    x = prop(de); assert "samozdaní" in x["ai_note"] or "samozdanením" in x["ai_note"]
+    y = _inbox_doc(V, [("Operatívny lízing osobného automobilu", 400, 23)], partner="Lízing Vzor 2"); x = C.get(V + f"/documents/{y}").json()
+    assert "§ 85n ods. 2" in next(q for q in x["suggest"] if q["obj"] == "schedule")["note"]
+    # ---- vozidlo z evidencie podľa EČV na doklade: služby, tovar, nájom (ods. 2 a 3) a nedaňová časť 20 %
+    o = C.post(V + "/vehicles", json={"plate": "BA777AA", "name": "Octavia", "dmv_cat": "M1"}).json(); C.post(V + "/vehicles", json={"plate": "BA888AA", "name": "Partner", "dmv_cat": "N1", "vat_pct": 100, "tax_pct": 100})
+    x = prop(_inbox_doc(V, [("Servis vozidla BA 777 AA", 200, 23)], partner="Autoservis Vzor"))
+    assert amounts(x) == [("511", 200, "Z"), ("511", 23, "N"), ("343", 23, "D")] and [e["pp"] for e in x["entries"]] == [40, 23, 0] and "BA777AA" in x["ai_note"] and x["car"]["recalc"] is None
+    x = prop(_inbox_doc(V, [("Nafta BA777AA", 100, 23), ("Nafta BA888AA", 50, 23)], partner="Pumpa Vzor")); assert amounts(x) == [("501", 100, "Z"), ("501", 11.5, "N"), ("343", 11.5, "D"), ("501", 50, "Z"), ("343", 11.5, "D")]
+    x = prop(_inbox_doc(V, [("Umytie áut BA777AA, BA888AA", 40, 23)], partner="Umyváreň Vzor")); assert not any(r[4] == "N" for r in _rows_of(x))       # nedá sa rozdeliť medzi dve autá
+    x = prop(_inbox_doc(V, [("Servis vozidla BA777AA", 200, 23)], partner="Autoservis Vzor", date="2025-12-20")); assert not any(r[4] == "N" for r in _rows_of(x)) and x["car"]["recalc"] is None
+    # návrh modelu pri vozidle z evidencie: značka vozidla sa nestratí
+    c1 = int(V.rsplit("/", 1)[1]); C.patch(V, json={"ai_read": 1}); did = _inbox_doc(V, [("Oprava BA777AA", 100, 23)], partner="Servis model")
+    x, _ = _with_model({"lines": [{"account": "511", "base": 100, "vat_code": "N23", "rate": 23, "text": "Oprava auta"}], "confidence": 0.9, "note": "Oprava."}, lambda: prop(did)); assert amounts(x) == [("511", 100, "Z"), ("511", 11.5, "N"), ("343", 11.5, "D")]
+    # ---- dobropis: v rozsahu pôvodného odpočtu
+    a = _inbox_doc(V, [("Škoda Octavia Combi", 28000, 23)], _CAR, partner="Dobropis salón"); prop(a); num = C.get(V + f"/documents/{a}").json()["ext_number"]
+    cr = _inbox_doc(V, [("Zľava Škoda Octavia Combi", 1000, 23)], _CAR, partner="Dobropis salón", sign=-1, corrects={"number": num})
+    x = prop(cr); assert [(r[0], r[1], r[2], r[4]) for r in _rows_of(x)] == [("321", "042", 1000, "Z"), ("321", "042", 115, "N"), ("321", "343", 115, "D")] and "rovnako ako pri pôvodnej faktúre" in x["ai_note"], (_rows_of(x), x["ai_note"])
+    b = _inbox_doc(V, [("Škoda Fabia", 15000, 23)], [{"obj": "vehicle", "fields": {"name": "Škoda Fabia", "dmv_cat": "M1"}}], partner="Dobropis salón", date="2025-11-10"); prop(b); num = C.get(V + f"/documents/{b}").json()["ext_number"]
+    x = prop(_inbox_doc(V, [("Zľava Škoda Fabia", 1000, 23)], [{"obj": "vehicle", "fields": {"name": "Škoda Fabia", "dmv_cat": "M1"}}], partner="Dobropis salón", sign=-1, corrects={"number": num}))
+    assert not any(r[4] == "N" for r in _rows_of(x)) and "plný odpočet, oprava je v tom istom rozsahu" in x["ai_note"] and x["car"]["warn"] is None
+    x = prop(_inbox_doc(V, [("Zľava Škoda Octavia Combi", 2000, 23)], _CAR, partner="Neznámy salón", sign=-1)); assert any(r[4] == "N" for r in _rows_of(x)) and "§ 53" in x["ai_note"]
+    assert not (miss := _in_english(heard)), miss
+    # ---- neplatiteľ DPH: celá suma do ceny auta, žiadny kód; pri službách len nedaňová časť
+    _, W = _firm("Auto neplatiteľ s. r. o.", vat_payer=0, ic_dph=None)
+    x = C.post(W + f"/documents/{_inbox_doc(W, [('Škoda Octavia Combi', 28000, 23)], _CAR)}/propose").json()
+    assert _rows_of(x) == [("042", "321", 34440, None, None)] and "85n" not in x["ai_note"] and x["car"]["warn"] is None
+    C.post(W + "/vehicles", json={"plate": "KE111AA", "vat_pct": 0})
+    x = C.post(W + f"/documents/{_inbox_doc(W, [('Servis KE111AA', 100, 23)], partner='Servis W')}/propose").json(); assert [(e["md"], e["amount"], e["pp"]) for e in x["entries"]] == [("511", 123, 24.6)]
+
+
+def test_register_fields_with_descriptions_and_the_trace_of_rejected_ones(tmp_path):
+    """Model prepísal možnosť aj s popisom („op_lease nájom a operatívny lízing“): pole sa číta podľa kódu, popis bez kódu podľa slov. Čo sa použiť nedá, má
+    pri doklade vetu s dôvodom. Názvy sa skracujú na konci slova. Strany zmluvy sú text pre človeka, cudzia zmluva sa do evidencie nenavrhuje."""
+    from app import reader, suggest
+    real = {"obj": "schedule", "why": "zmluva", "fields": {"kind": "op_lease nájom a operatívny lízing", "name": "Multifunkčné kopírovacie zariadenie MK-300, výrobné číslo 0883", "partner": "SKÚŠKA Prenájom techniky, s. r. o.",
+                                                          "contract_no": "OL-883/2026", "vs": "8832026", "start_date": "2027-01-01", "first_due": "2027-01-15", "amount": 120.0, "n": 36, "vat_rate": 23}}
+    off = []
+    assert suggest.clean([real], off) == [{"obj": "schedule", "why": "zmluva", "fields": {"kind": "op_lease", "name": real["fields"]["name"], "partner": real["fields"]["partner"], "contract_no": "OL-883/2026", "vs": "8832026",
+                                                                                           "start_date": "2027-01-01", "first_due": "2027-01-15", "principal": 120.0, "n": 36, "vat_rate": 23.0}}] and off == []
+    kind = lambda v: (suggest.clean([{"obj": "schedule", "fields": {"kind": v, "amount": 1}}]) or [{"fields": {}}])[0]["fields"].get("kind")
+    assert [kind(v) for v in ("loan", "loan úver", "LOAN", "Úver", "finančný lízing", "nájom a operatívny lízing", "časové rozlíšenie", "accrual: časové rozlíšenie", "loan|fin_lease", "lízing", "x")] == \
+        ["loan", "loan", "loan", "loan", "fin_lease", "op_lease", "accrual", "accrual", None, None, None]
+    one = lambda o, **f: suggest.clean([{"obj": o, "fields": {"name": "X", "cost": 5000, **f}}])[0]["fields"]
+    assert [one("asset", account=v).get("account") for v in ("022", "022 hnuteľné veci", "stavby", "118")] == ["022", "022", "021", None]
+    assert [one("vehicle", fuel=v).get("dmv_fuel") for v in ("std", "el len elektrina", "nafta", "hybrid (benzín + elektrina)", "elektrina", "CNG", "std|el|hyb")] == ["std", "el", "std", None, "el", "gas", None]
+    assert one("asset", cost="28 000,00 EUR")["cost"] == 28000 and one("asset", cost="28,000.00")["cost"] == 28000 and one("asset", tax_group="1 (4 roky)")["tax_group"] == 1 and one("asset", date_in="18. 12. 2026")["date_in"] == "2026-12-18"
+    long = one("asset", name="Zmluva o nájme zariadenia uzatvorená medzi prenajímateľom SKÚŠKA Prenájom techniky a nájomcom DEMO Ateliér, spoločnosť s ručením obmedzeným")["name"]
+    assert len(long) <= 120 and long.endswith(" …") and long[:-2].split()[-1] in ("DEMO", "Ateliér,", "nájomcom", "spoločnosť")
+    # stopa po zahodenom návrhu a po jednotlivom poli
+    off = []
+    got = suggest.clean([{"obj": "schedule", "fields": {"kind": "lízing", "amount": 100, "n": 12}}, {"obj": "vehicle", "fields": {"name": "Auto", "category": "osobné", "fuel": "std|el"}}, {"obj": "účet"}], off)
+    assert [g["obj"] for g in got] == ["vehicle"]
+    said = suggest.trace({"read": {"records_off": off}})
+    assert said[0] == "Zmluva: druh - model uviedol „lízing“, návrh do evidencie sa preto nedal pripraviť" and any("kategória - model uviedol „osobné“" in x for x in said) and any("pohon" in x for x in said) and len(said) == 4, said
+    assert not (miss := _in_english(said)), miss
+    # ---- celá cesta: záznam odpovede -> doklad
+    smp = _samples(); c, V = _firm("Zmluvy test s. r. o.", ai_read=1); C.patch(V, json={"ai_read": 1})
+    files = smp.registers(tmp_path, {"name": c["name"], "addr": "Skúšobná 6, 811 01 Bratislava", "ico": c["ico"], "dic": c["dic"], "ic_dph": c["ic_dph"]})
+    def read(name, model=1):
+        d = C.post(V + f"/inbox?filename={name}", content=files[name]).json()
+        r = C.post(V + f"/documents/{d['id']}/read?wait=1&model={model}"); assert r.status_code == 200, r.text
+        return C.get(V + f"/documents/{d['id']}").json()
+    try:
+        C.put("/api/v1/ai", json={"engine": "replay", "replay": str(tmp_path / "zaznamy")})
+        x = read("zmluva_najom_kopirka.pdf"); s = x["suggest"][0]
+        assert s["source"] == "ai" and (s["fields"]["kind"], s["fields"]["n"], s["fields"]["principal"], s["fields"]["first_due"], s["fields"]["contract_no"]) == ("op_lease", 36, 120, "2027-01-15", "OL-883/2026")
+        assert "SKÚŠKA Prenájom techniky, s. r. o. (prenajímateľ, IČO 99000883) / Zmluvy test s. r. o. (nájomca, IČO " in x["ai_note"] and "{" not in x["ai_note"], x["ai_note"]
+        y = read("zmluva_najom_cudzia.pdf")
+        assert y["suggest"] == [] and y["meta"]["read"]["foreign"] is True and "Firma v nej nie je zmluvnou stranou" in y["ai_note"] and "Budovy Vzor, a. s." in y["ai_note"] and y["status"] == "inbox"
+    finally:
+        C.put("/api/v1/ai", json={"engine": "off", "replay": ""})
+    C.delete(V + f"/documents/{y['id']}"); C.delete(V + f"/documents/{x['id']}")
+    y = read("zmluva_najom_cudzia.pdf", 0); assert y["suggest"] == [] and y["meta"]["read"]["foreign"]                  # to isté bez modelu, z textu PDF
+    x = read("zmluva_najom_kopirka.pdf", 0); assert [q["obj"] for q in x["suggest"]] == ["schedule"] and not x["meta"]["read"].get("foreign")
+    f = lambda parties, text="": reader.foreign_contract(c, {"type": "contract", "parties": [reader.party_of(p) for p in parties]}, text)
+    assert f(["A, s. r. o.", "B, a. s. (IČO 99000094)"]) and not f(["A, s. r. o."]) and not f([]) and not f([{"name": "Zmluvy test"}, {"name": "B"}]) and not f(["A", {"ico": c["ico"]}])
+
+
+def test_own_row_from_the_offered_sum_keeps_the_cent_and_credit_note_says_the_side():
+    """Riadok zapísaný z ponúknutej sumy s daňou: 30,13 = 24,50 + 5,63, nie 24,50 + 5,64. Upozornenie pri dobropise hovorí, na ktorej strane je 321."""
+    from app import intake, reader
+    c, V = _firm("Cent test s. r. o.")
+    d = C.post(V + "/documents", json={"kind": "FP", "partner": "Dodávateľ centu", "ext_number": "C1", "date_issue": "2026-12-05", "total": 226.93, "lines": [{"account": "518", "base": 160, "vat_code": "N23"}]}).json()
+    body = {"doc_id": d["id"], "date": "2026-12-05", "md": "518", "d": "321", "amount": 24.5, "vat_code": "N23", "text": "zvyšok", "partner_id": d["partner_id"], "ref": d["vs"], "with_vat": True}
+    r = C.post(V + "/entries", json={**body, "vat_amount": 5.63}); assert r.status_code == 200, r.text
+    x = C.get(V + f"/documents/{d['id']}").json()
+    assert [e["amount"] for e in x["entries"]] == [160, 36.8, 24.5, 5.63] and round(sum(e["amount"] for e in x["entries"]), 2) == 226.93
+    assert C.post(V + "/entries", json={**body, "vat_amount": 7}).status_code == 400 and len(C.get(V + f"/documents/{d['id']}").json()["entries"]) == 4
+    C.post(V + "/entries", json=body); assert C.get(V + f"/documents/{d['id']}").json()["entries"][-1]["amount"] == 5.64          # základ napísaný ručne: daň zo základu ako doteraz
+    from app import db, ledger
+    did = ledger.create_document(c["id"], {"kind": "FP", "status": "inbox", "source": "upload", "text": "dobropis.pdf"}); db.commit()
+    doc = db.one("SELECT * FROM documents WHERE id=?", (did,))
+    raw = reader.clean({"type": "credit_note", "number": "D7", "ref_number": "C1", "date_issue": "2026-12-10", "total": 10.23, "total_net": 8.32, "vat_total": 1.91, "supplier": {"name": "Dodávateľ centu"},
+                        "customer": {"ico": c["ico"]}, "lines": [{"name": "Vrátený tovar", "base": 8.32, "rate": 23, "vat": 1.91}], "confidence": 0.9})
+    raw["triage"] = reader.triage(c, raw); intake._book(db.one("SELECT * FROM companies WHERE id=?", (c["id"],)), doc, raw, "test", "ai"); db.commit()
+    x = C.get(V + f"/documents/{did}").json()
+    assert [(e["md"], e["d"], e["amount"]) for e in x["entries"]] == [("321", x["entries"][0]["d"], 8.32), ("321", "343", 1.91)]
+    assert "321 na strane MD a sumy riadkov sú kladné" in x["ai_note"] and "sumy sú záporné" not in x["ai_note"]
+    C.patch(V + f"/entries/{x['entries'][0]['id']}", json={"md": "501", "d": "518", "force": True})
+    assert "-10,23" in C.post(V + f"/documents/{did}/post", json={}).json()["needs_confirm"]
