@@ -7,16 +7,17 @@ import io
 import json
 import re
 
-from . import db, ledger
+from . import db, ledger, limits, providers
 from .ledger import r2
 
 
 def parse_ekasa(data: bytes) -> dict:
     """Export 'Report sumárnych obratov' z eKasa zóny FS SR (XLSX, hárok Obraty)."""
     from openpyxl import load_workbook
-    wb = load_workbook(io.BytesIO(data), data_only=True)
-    if "Obraty" not in wb.sheetnames:
+    if "Obraty" not in limits.sheets(data):             # názov hárka sa zistí bez načítania tabuľky: iný Excel tu nestojí nič
         raise ValueError("Súbor nie je export sumárnych obratov eKasa (chýba hárok Obraty)")
+    limits.office(data)
+    wb = load_workbook(io.BytesIO(data), data_only=True)
     rows = [r for r in wb["Obraty"].iter_rows(values_only=True) if any(v is not None for v in r)]
     head = next((r for r in rows if r and r[0] == "Obdobie od"), None)
     if not head or rows.index(head) + 1 >= len(rows):
@@ -41,8 +42,11 @@ def parse_ekasa_detail(data: bytes) -> dict:
     """Export 'Report evidovaných dokladov' jednej pokladnice (XLSX, hárky Doklady a Filtrovacie kritériá).
     Export neobsahuje spôsob úhrady - hotovosť a kartu z neho rozlíšiť nejde."""
     from openpyxl import load_workbook
+    if "Doklady" not in limits.sheets(data):
+        raise ValueError("Súbor nie je export evidovaných dokladov eKasa")
+    limits.office(data)
     wb = load_workbook(io.BytesIO(data), data_only=True)
-    if "Doklady" not in wb.sheetnames or "Filtrovacie kritériá" not in wb.sheetnames:
+    if "Filtrovacie kritériá" not in wb.sheetnames:
         raise ValueError("Súbor nie je export evidovaných dokladov eKasa")
     crit = {r[0]: r[1] for r in wb["Filtrovacie kritériá"].iter_rows(values_only=True) if r and r[0]}
     rows = [r for r in wb["Doklady"].iter_rows(values_only=True) if any(v is not None for v in r)]
@@ -128,9 +132,9 @@ def rebuild_ekasa(company: dict, doc_id: int, actor: str = "user") -> None:
         entries += _sales_rows(company, ek["rates"], cash0, revenue, label0, codes, notes)
         diff = r2(ek["total"] - sum(v["base"] + v["vat"] for v in ek["rates"].values()))
         if abs(diff) >= 0.005:
-            entries.append({"md": cash0, "d": "395", "amount": diff,
+            entries.append({**({"md": cash0, "d": ledger.UNCLEAR_IN} if diff > 0 else {"md": ledger.UNCLEAR_OUT, "d": cash0}), "amount": abs(diff),
                             "text": f"{label0} - obrat mimo základov dane (úhrady faktúr, zaokrúhlenie - presne to ukáže export evidovaných dokladov)"})
-            notes.append(f"obrat {ek['total']:.2f} je o {diff:.2f} vyšší ako základy a daň spolu - riadok na 395 treba rozúčtovať")
+            notes.append(f"obrat {ek['total']:.2f} je o {diff:.2f} vyšší ako základy a daň spolu - riadok na {ledger.UNCLEAR_IN if diff > 0 else ledger.UNCLEAR_OUT} treba vyjasniť")
         total, count = ek["total"], ek["count"]
     else:
         open_r = [o for o in ledger.open_items(company["id"]) if o["side"] == "R"]
@@ -162,10 +166,10 @@ def rebuild_ekasa(company: dict, doc_id: int, actor: str = "user") -> None:
             count += ek["count"] + len(ek["invoices"])
     for reg, amt in sorted(card.items()):
         if amt:
-            entries.append({"md": "315", "d": "261" if meta.get("card_from") == "261" else _cash(cash0, reg), "amount": r2(amt),
+            entries.append({"md": meta.get("card_account") or providers.terminal_account(company["id"]), "d": "261" if meta.get("card_from") == "261" else _cash(cash0, reg), "amount": r2(amt),
                             "text": f"{label0}{' [' + reg[-4:] + ']' if reg else ''} - platby kartou, do pripísania na účet (§ 49 ods. 5 postupov účtovania)"})
     if not any(card.values()):
-        notes.append("platby kartou: export eKasa neobsahuje spôsob úhrady - doplň sumu podľa výpisu z terminálu (315/211)")
+        notes.append(f"platby kartou: export eKasa neobsahuje spôsob úhrady - doplň sumu podľa výpisu z terminálu ({meta.get('card_account') or providers.terminal_account(company['id'])}/211)")
     dics.discard(None)
     if company.get("dic") and any(d != str(company["dic"]).strip() for d in dics):
         notes.insert(0, f"POZOR: export je pre DIČ {', '.join(sorted(dics))}, firma má {company['dic']}")
@@ -229,7 +233,11 @@ def set_ekasa_card(company: dict, doc_id: int, card: dict, actor: str = "user") 
         raise ValueError("Doklad eKasa neexistuje")
     meta = json.loads(doc["meta"])
     meta["card_from"] = "261" if card.get("_from") == "261" else "cash"   # 261: výbery z pokladnice už platby kartou obsahujú
-    meta["card"] = {str(k): r2(v) for k, v in card.items() if k != "_from" and r2(v)}
+    if card.get("_account"):
+        if card["_account"] not in providers.BY_ACCOUNT:
+            raise ValueError("Účet terminálu musí byť z tabuľky poskytovateľov (315.101 až 315.199)")
+        meta["card_account"] = card["_account"]
+    meta["card"] = {str(k): r2(v) for k, v in card.items() if k not in ("_from", "_account") and r2(v)}
     db.update("documents", doc_id, {"meta": json.dumps(meta, ensure_ascii=False)})
     rebuild_ekasa(company, doc_id, actor)
 

@@ -19,6 +19,25 @@ KIND_NAMES = {"FP": "Prijatá faktúra", "FV": "Vystavená faktúra", "BV": "Ban
               "EK": "Tržby eKasa"}
 RECEIVABLE = ("311", "314", "315", "378")
 PAYABLE = ("321", "324", "325", "379")
+# nevyjasnené riadky z výpisov (app/unclear.py), v každej firme rovnaké účty; 378.900 patrí vráteniu zahraničnej DPH (refund.py)
+UNCLEAR_OUT, UNCLEAR_IN = "378.999", "379.999"
+UNCLEAR = (UNCLEAR_OUT, UNCLEAR_IN)
+FIXED_NAMES = {UNCLEAR_OUT: "Nevyjasnené výdavky z výpisov - na overenie", UNCLEAR_IN: "Nevyjasnené príjmy z výpisov - na overenie"}
+
+
+def gateways(company_id: int) -> dict[str, dict]:
+    """Účty poskytovateľov platieb vo firme (315.101 až 315.199): priebežný zostatok pri bráne, nie položky odberateľov."""
+    from . import providers
+    return providers.accounts_of(company_id)
+
+
+def no_party(acct: str | None, gw=()) -> bool:
+    """Saldokontný účet, ktorého položky nemajú partnera: nevyjasnené riadky z výpisov a účty poskytovateľov platieb (gw = gateways firmy)."""
+    return acct in UNCLEAR or acct in gw
+
+
+def _has_party(acct: str | None, group: tuple, gw=()) -> bool:
+    return synth(acct) in group and not no_party(acct, gw)
 
 
 def digits(s: str | None, maxlen: int = 10) -> str | None:
@@ -148,7 +167,9 @@ def ensure_account(company_id: int, number: str) -> None:
     parent = db.one("SELECT name FROM accounts WHERE company_id=? AND number=?", (company_id, synth(number)))
     if not parent:
         raise ValueError(f"Účet {number} nie je v účtovej osnove")
-    db.run("INSERT INTO accounts(company_id, number, name) VALUES (?,?,?)", (company_id, number, parent["name"]))
+    from . import providers
+    p = providers.BY_ACCOUNT.get(number)
+    db.run("INSERT INTO accounts(company_id, number, name, provider) VALUES (?,?,?,?)", (company_id, number, FIXED_NAMES.get(number) or providers.account_name(number) or parent["name"], p and p["key"]))
 
 
 def series_pattern(kind: str, pattern: str | None = None) -> tuple[str, int, str]:
@@ -339,9 +360,13 @@ def add_entry(company_id: int, e: dict, actor: str = "user") -> int:
         "dppo_row": _dppo_row(e.get("dppo_row")), "vehicle_id": e.get("vehicle_id"),
         "ref": e.get("ref"), "ref_d": e.get("ref_d"), "vat_base": e.get("vat_base"),
         "status": e.get("status", "posted"), "created_by": actor,
-        "currency": cur, "fc_amount": fc, "fx_rate": rate, "fx_of": e.get("fx_of"),
+        "currency": cur, "fc_amount": fc, "fx_rate": rate or (e.get("fx_rate") if cur and e.get("clears_id") else None), "fx_of": e.get("fx_of"),
+        "clears_id": e.get("clears_id"), "bank_kind": e.get("bank_kind"), "bank_why": e.get("bank_why"), "bank_ok": e.get("bank_ok"),
     }
     eid = db.insert("entries", row)
+    if md == UNCLEAR_OUT or d == UNCLEAR_IN:
+        from . import unclear
+        unclear.settle_symbol(company_id, eid)
     if cur and fc and not row["fx_of"] and not e.get("_no_settle"):
         from . import fx
         fx.settle(company_id, eid, actor)
@@ -351,12 +376,14 @@ def add_entry(company_id: int, e: dict, actor: str = "user") -> int:
 def update_entry(company_id: int, entry_id: int, patch: dict, actor: str = "user") -> None:
     allowed = {"date", "text", "md", "d", "amount", "partner_id", "center_id", "project_id", "vat_code",
                "vat_part", "vat_period", "vat_country", "vat_rate", "pp", "op", "dppo_note", "dppo_row", "ref", "ref_d", "vat_base", "vehicle_id",
-               "currency", "fc_amount", "fx_rate"}
+               "currency", "fc_amount", "fx_rate", "clears_id"}
     row = {k: v for k, v in patch.items() if k in allowed}
     for k in ("md", "d"):
         if k in row:
             row[k] = plain(row[k])
             ensure_account(company_id, row[k])
+    if patch.get("_bank_kind"):         # riadok výpisu, ktorému účtovník zmenil účet, už nie je v skupine
+        row["bank_kind"] = patch["_bank_kind"]
     for k in ("vat_code", "vat_part", "vat_period", "ref", "dppo_note", "dppo_row"):
         if k in row and row[k] == "":
             row[k] = None
@@ -381,7 +408,22 @@ def update_entry(company_id: int, entry_id: int, patch: dict, actor: str = "user
     if {"vat_code", "vat_part", "md", "d"} & set(row):       # kód DPH bez Z/D: daň je riadok na účte 343, ostatné základ
         code = row.get("vat_code", before["vat_code"])
         row["vat_part"] = vat_part_default(row.get("md", before["md"]), row.get("d", before["d"]), code, row.get("vat_part", before["vat_part"])) if code else None
-    db.update("entries", entry_id, row)
+    from . import unclear
+    mine = unclear.opens(before) and not ({"md", "d"} & set(row) and not unclear.opens({**before, **row}))
+    if mine and "ref" in row:           # nevyjasnený riadok má vlastný symbol; VS napísaný účtovníkom je údaj banky, podľa ktorého sa hľadá faktúra
+        vs = row.pop("ref")
+        db.run("UPDATE entries SET bank_vs=? WHERE id=?", (vs, entry_id))
+        if vs != before["bank_vs"]:
+            db.audit(actor, company_id, "update", "entry", entry_id, {"bank_vs": [before["bank_vs"], vs]})
+    if row:
+        db.update("entries", entry_id, row)
+    if unclear.opens(before) or unclear.opens({**before, **row}):
+        unclear.settle_symbol(company_id, entry_id, before)
+        after = db.one("SELECT ref FROM entries WHERE id=?", (entry_id,))
+        if after["ref"] != before["ref"]:
+            row["ref"] = after["ref"]
+    if before.get("bank_ok") and before["status"] == "draft" and any(k in row and row[k] != before.get(k) for k in ("md", "d", "amount", "partner_id", "ref", "date")):
+        db.run("UPDATE entries SET bank_ok=NULL WHERE id=?", (entry_id,))        # schválený riadok návrhu sa zmenil: schváliť ho treba znova
     db.audit(actor, company_id, "update", "entry", entry_id,
              {k: [before.get(k), v] for k, v in row.items() if before.get(k) != v})
 
@@ -549,6 +591,9 @@ def post_document(company_id: int, doc_id: int, entries: list[dict] | None = Non
     doc = db.one("SELECT * FROM documents WHERE id=? AND company_id=?", (doc_id, company_id))
     if not doc:
         raise ValueError("Doklad neexistuje")
+    if status == "posted" and entries is None and doc["kind"] == "BV":
+        from . import bankrows          # daň z transakcií a poplatky brán jedným riadkom za mesiac
+        bankrows.sum_rows(company_id, doc, actor)
     if status == "posted" and entries is None and doc["kind"] in ("FV", "ZV") and (doc["number"] or "").startswith("N" + doc["kind"]):
         from . import invoicing         # návrh faktúry s dočasným číslom: číslo z radu sa pridelí až teraz
         invoicing.issue_draft(db.one("SELECT * FROM companies WHERE id=?", (company_id,)), doc_id, actor)
@@ -568,11 +613,23 @@ def post_document(company_id: int, doc_id: int, entries: list[dict] | None = Non
         db.run("UPDATE documents SET status='posted', posted_by=?, posted_at=CURRENT_TIMESTAMP WHERE id=?",
                (actor, doc_id))
         db.audit(actor, company_id, "post", "document", doc_id)
+        from . import unclear
+        unclear.check_clears(company_id, doc_id)
+        db.run("SAVEPOINT vyjasnenie")          # hotové návrhy vyjasnenia k čakajúcim platbám sú pomoc, ich chyba nesmie zastaviť zaúčtovanie dokladu
+        try:
+            unclear.offer(company_id, doc_id)
+        except Exception as err:
+            db.run("ROLLBACK TO vyjasnenie")
+            print(f"Návrh vyjasnenia k dokladu {doc_id} sa nepodaril: {err}")
+        db.run("RELEASE vyjasnenie")
         if doc["kind"] == "BV" and "learn_ibans" in (doc.get("meta") or ""):
             from . import bank          # účty platiteľov z riadkov spárovaných VS a sumou (bank.learn_ibans)
             bank.learn_ibans(company_id, doc_id, actor)
     else:
         db.run("UPDATE documents SET status='proposed' WHERE id=?", (doc_id,))
+        if doc["status"] == "posted":
+            from . import unclear
+            unclear.withdraw(company_id, doc_id, actor)
     # nepotvrdzuje: potvrdenie patrí celej požiadavke, inak by uzávierka roka alebo import po páde ostali napoly
 
 
@@ -591,7 +648,11 @@ def _jwhere(company_id: int, f: dict) -> tuple[str, list]:
         where.append("(e.center_id=? OR e.project_id=?)"); args += [f["center_id"]] * 2
     if f.get("doc_id"):
         where.append("e.doc_id=?"); args.append(f["doc_id"])
-    if f.get("status"):
+    if f.get("status") == "unclear":        # riadky na 378.999 a 379.999, ktoré ešte nikto nevyjasnil
+        from . import unclear
+        where.append(f"e.id IN (SELECT e.id FROM entries e LEFT JOIN documents x ON x.id=e.doc_id WHERE e.company_id=? AND {unclear.OPENS} AND abs(e.amount - {unclear.CLEARED}) >= 0.005)")
+        args.append(company_id)
+    elif f.get("status"):
         where.append("e.status=?"); args.append(f["status"])
     if f.get("q"):
         where.append("(e.text LIKE ? OR d.number LIKE ? OR d.ext_number LIKE ? OR p.name LIKE ?)")
@@ -615,6 +676,8 @@ def journal(company_id: int, f: dict) -> list[dict]:
                      p.name AS partner, c.code AS center, z.code AS project, vh.plate AS vehicle
               {_JFROM} WHERE {where} ORDER BY {order} LIMIT ?"""
     rows = db.q(sql, [*args, tail or int(f.get("limit") or 2000)])
+    from . import unclear
+    unclear.mark(company_id, rows)
     return rows[::-1] if tail else rows
 
 
@@ -622,14 +685,31 @@ def pairing(company_id: int, entries: list[dict]) -> None:
     """Riadky platobného dokladu (výpis, pokladnica, interný doklad) doplní o `pair`: s ktorou položkou saldokonta sa riadok páruje.
     state: paired (položka má faktúru; doc_id, doc_number, balance = čo je na položke otvorené zo zaúčtovaných riadkov),
     no_invoice (saldokontný účet, ale k partnerovi a symbolu nie je faktúra - preddavok alebo zlý symbol),
-    incomplete (saldokontný účet bez partnera alebo bez symbolu), unmatched (riadok na 395; candidates = otvorené položky
-    v rovnakej sume na správnej strane a otvorené položky partnera riadku)."""
+    incomplete (saldokontný účet bez partnera alebo bez symbolu), unmatched (nevyjasnený riadok na 378.999 alebo 379.999; candidates = položky,
+    ktoré mohol uhradiť), cleared (vyjasnil ho interný doklad docs), clears (riadok interného dokladu, ktorý vyjasňuje riadok ref dokladu doc_id)."""
+    from . import unclear
     items = open_items(company_id, only_open=False)
     by_key = {(i["account"], i["partner_id"], i["ref"]): i for i in items}
-    opened = [i for i in items if abs(i["balance"]) >= 0.005 and i["doc_number"] and i["ref"]]
+    gw = gateways(company_id)
+    old = lambda e: "395" in (synth(e["md"]), synth(e["d"]))       # riadok na 395 zo staršej verzie alebo napísaný rukou: ponúkne položky rovnako
+    todo = any(unclear.opens(e) and not e.get("cleared_by") or old(e) for e in entries)
+    its = unclear.Index(unclear.items(company_id) if todo else [])
+    returns = unclear.rows(company_id) if todo else []
     for e in entries:
         e["pair"] = None
-        sides = [(s, e[s]) for s in ("md", "d") if synth(e[s]) in SALDO_ACCOUNTS]
+        if unclear.opens(e) or old(e):
+            # nevyjasnený riadok: kým nie je zaúčtovaný, účet sa mení tu; potom ho vyjasní interný doklad (cleared_by)
+            e["pair"] = ({"state": "cleared", "docs": e["cleared_by"]} if e.get("cleared_by") and abs(e.get("left") or 0) < 0.005 else
+                         {"state": "unmatched", "side": "md" if e["md"] in (UNCLEAR_OUT, "395") else "d", "docs": e.get("cleared_by") or [], "proposal": e.get("proposal"),
+                          "candidates": unclear.candidates(e, its, returns)})
+            continue
+        if e.get("clears_id"):
+            src = db.one("SELECT e.ref, e.doc_id, d.number FROM entries e LEFT JOIN documents d ON d.id=e.doc_id WHERE e.id=?", (e["clears_id"],))
+            if src and not any(synth(e[s]) in SALDO_ACCOUNTS and not no_party(e[s], gw) for s in ("md", "d")):
+                e["pair"] = {"state": "clears", "ref": src["ref"], "doc_id": src["doc_id"]}
+                continue
+            e["clears_ref"], e["clears_doc"] = (src or {}).get("ref"), (src or {}).get("doc_id")
+        sides = [(s, e[s]) for s in ("md", "d") if _has_party(e[s], SALDO_ACCOUNTS, gw)]
         if sides:
             side, acct = sides[0]
             ref = e.get("ref_d") if side == "d" and e.get("ref_d") else e.get("ref")
@@ -645,22 +725,13 @@ def pairing(company_id: int, entries: list[dict]) -> None:
                            (company_id, ref, e["partner_id"])) if synth(acct) in ("324", "314") else None
                 e["pair"] = ({"state": "paired", "account": acct, "doc_id": z["id"], "doc_number": z["number"], "balance": None} if z
                              else {"state": "no_invoice", "account": acct})
-        elif "395" in (synth(e["md"]), synth(e["d"])):
-            # peniaze prišli (395 na D): hľadá sa pohľadávka; peniaze odišli (395 na MD): záväzok
-            want = "R" if synth(e["d"]) == "395" else "P"
-            fit = lambda i: i["side"] == want and (i["balance"] > 0) == (want == "R")
-            same = [i for i in opened if fit(i) and abs(abs(i["balance"]) - e["amount"]) < 0.005]
-            mine = [i for i in opened if fit(i) and e["partner_id"] and i["partner_id"] == e["partner_id"] and i not in same]
-            e["pair"] = {"state": "unmatched", "side": "d" if want == "R" else "md",
-                         "candidates": [{"account": i["account"], "partner_id": i["partner_id"], "partner": i["partner"], "ref": i["ref"], "doc_id": i["doc_id"], "doc_number": i["doc_number"],
-                                         "balance": abs(i["balance"]), "date": i["date"]} for i in (same + mine)[:6]]}
 
 
 def pair_symbol(company_id: int, md: str, d: str, partner_id: int | None, ref) -> str | None:
     """Symbol úhrady zapísanej v denníku rukou (321, 325, 324, 379 na MD alebo 311, 314, 315, 378 na D): medzery na okrajoch sa odstránia
     a symbol napísaný inak (2026-0077, 0 na začiatku) sa zmení na symbol položky toho istého partnera, ak je taká práve jedna."""
     ref = str(ref or "").strip() or None
-    acct = md if synth(md) in PAYABLE else d if synth(d) in RECEIVABLE else None
+    acct = md if _has_party(md, PAYABLE) else d if _has_party(d, RECEIVABLE, gateways(company_id)) else None
     if not ref or not acct or not partner_id or not re.fullmatch(r"[\d\s./-]+", ref):
         return ref
     bare = lambda x: re.sub(r"\D", "", x).lstrip("0")
@@ -670,24 +741,27 @@ def pair_symbol(company_id: int, md: str, d: str, partner_id: int | None, ref) -
     return ref if ref in known or len(same) != 1 or not bare(ref) else same[0]
 
 
-def paid_twice(company_id: int, rows: list[dict], skip_id: int | None = None) -> str | None:
+def paid_twice(company_id: int, rows: list[dict], skip_id: int | None = None, whole_doc: bool = False) -> str | None:
     """Otázka pred spárovaním ďalšej platby s faktúrou, ktorú už uhradila iná platba (aj neschválená) a nový riadok by ju preplatil.
     None = netreba sa pýtať. Skutočné preplatky existujú, preto otázka, nie zákaz. Faktúra v cudzej mene sa posudzuje v tej mene (suma v mene
-    riadkov, kurzové rozdiely sa nerátajú); kde sú na tom istom symbole riadky v rôznych menách, program sa nepýta - porovnať ich nevie."""
-    out = []
+    riadkov, kurzové rozdiely sa nerátajú); kde sú na tom istom symbole riadky v rôznych menách, program sa nepýta - porovnať ich nevie.
+    whole_doc: skip_id je doklad, ktorého riadky sa nerátajú (schvaľovanie riadkov výpisu)."""
+    out, gw = [], gateways(company_id)
     for r in rows:
         md, d, ref = plain(r.get("md")), plain(r.get("d")), str(r.get("ref") or "").strip()
+        if r.get("ref_d") and _has_party(d, RECEIVABLE, gw) and not _has_party(md, PAYABLE):
+            ref = str(r["ref_d"]).strip()
         cur = str(r.get("currency") or "EUR").upper()
         amount = to_num(r.get("amount")) if cur == "EUR" else to_num(r.get("fc_amount"))
-        side, acct = ("md", md) if synth(md) in PAYABLE else ("d", d) if synth(d) in RECEIVABLE else (None, None)
+        side, acct = ("md", md) if _has_party(md, PAYABLE) else ("d", d) if _has_party(d, RECEIVABLE, gw) else (None, None)
         if not side or not ref or not r.get("partner_id") or not amount or amount <= 0 or r.get("fx_of"):
             continue
         bill, paid, by, inv, mixed = 0.0, 0.0, [], None, False
-        for e in db.q("""SELECT e.id, e.md, e.d, e.amount, e.currency, e.fc_amount, e.ref, e.ref_d, x.kind, x.number FROM entries e JOIN documents x ON x.id=e.doc_id
+        for e in db.q("""SELECT e.id, e.doc_id, e.md, e.d, e.amount, e.currency, e.fc_amount, e.ref, e.ref_d, x.kind, x.number FROM entries e JOIN documents x ON x.id=e.doc_id
                          WHERE e.company_id=? AND e.partner_id=? AND (e.md=? OR e.d=?) AND (e.ref=? OR e.ref_d=?) AND e.fx_of IS NULL AND coalesce(x.source, '')<>'uzavierka'""",
                       (company_id, r["partner_id"], acct, acct, ref, ref)):
             for s_ in ("md", "d"):
-                if e["id"] == skip_id or e[s_] != acct or ((e["ref_d"] if s_ == "d" and e["ref_d"] else e["ref"]) != ref):
+                if (e["doc_id"] if whole_doc else e["id"]) == skip_id or e[s_] != acct or ((e["ref_d"] if s_ == "d" and e["ref_d"] else e["ref"]) != ref):
                     continue
                 if (e["currency"] or "EUR").upper() != cur:
                     mixed = True
@@ -1078,6 +1152,8 @@ def _late_deduction(company_id: int, doc: dict, after: dict, value) -> tuple[lis
 def copy_document(company_id: int, doc_id: int, actor: str = "user") -> int:
     """Kópia dokladu s dnešným dátumom ako návrh (opakované faktúry, nájmy, interné doklady)."""
     doc = db.one("SELECT * FROM documents WHERE id=? AND company_id=?", (doc_id, company_id))
+    if doc and doc["source"] == "clear":
+        raise ValueError("Doklad, ktorý vyjasňuje platbu z výpisu, sa nekopíruje - každú platbu vyjasní len raz")
     if not doc or doc["kind"] not in ("FP", "ID", "PD", "MZ"):
         raise ValueError("Kopírovať sa dajú prijaté faktúry, interné, pokladničné a mzdové doklady")
     today = dt.date.today().isoformat()
@@ -1179,19 +1255,36 @@ def open_items(company_id: int, date_to: str | None = None, only_open: bool = Tr
         args += [a + "%", a + "%"]
     known = partner_ibans(company_id)
     rows = db.q(f"""SELECT e.*, p.name AS partner, p.iban AS partner_iban, d.date_due, d.number AS doc_number, d.kind AS doc_kind,
-                           CASE WHEN d.kind='FP' THEN json_extract(d.meta, '$.iban') END AS doc_iban
+                           d.ext_number, CASE WHEN d.kind='FP' THEN json_extract(d.meta, '$.iban') END AS doc_iban
                     FROM entries e LEFT JOIN partners p ON p.id=e.partner_id
                     LEFT JOIN documents d ON d.id=e.doc_id
                     WHERE {' AND '.join(where)} AND ({like}) AND COALESCE(d.source, '') <> 'uzavierka' ORDER BY e.date""", args)
     # bez technických zápisov uzávierky roka (702 / účet k 31. 12. a účet / 701 k 1. 1.): sú za celý účet bez partnera a k dátumu
     # pred otvorením ďalšieho roka by saldokonto vynulovali
     items: dict[tuple, dict] = {}
+    gw = gateways(company_id)
     for r in rows:
         for side, sign in (("md", 1), ("d", -1)):
             a = r[side]
             if synth(a) not in SALDO_ACCOUNTS:
                 continue
             ref = (r["ref_d"] if side == "d" and r["ref_d"] else r["ref"])     # ref_d: iný párovací symbol pre stranu D (zúčtovanie preddavku 324/311)
+            if a in gw:                 # brána, terminál, kuriér: jeden priebežný zostatok za účet, výplata neuzatvára jednotlivú platbu
+                it = items.setdefault((a, None, None), {"account": a, "partner_id": None, "partner": gw[a]["name"], "partner_iban": None, "ibans": [], "pay_iban": None, "iban_unknown": False, "side": "R", "ref": None,
+                                                        "date": r["date"], "date_due": None, "doc_number": None, "doc_id": None, "billed": 0.0, "paid": 0.0, "balance": 0.0, "gateway": True})
+                it["balance"], k = r2(it["balance"] + sign * r["amount"]), "billed" if sign == 1 else "paid"
+                it[k], it["date"] = r2(it[k] + r["amount"]), r["date"]
+                continue
+            if no_party(a):             # nevyjasnený riadok z výpisu: položka je sám riadok, partner k nej nepatrí
+                it = items.setdefault((a, None, ref), {"account": a, "partner_id": None, "partner": (r["text"] or "")[:90], "partner_iban": None, "ibans": [], "pay_iban": None, "iban_unknown": False,
+                                                       "side": "R" if a == UNCLEAR_OUT else "P", "ref": ref, "date": r["date"], "date_due": None, "doc_number": None, "doc_id": None,
+                                                       "billed": 0.0, "paid": 0.0, "balance": 0.0, "unclear": True, "entry_id": None})
+                it["balance"] = r2(it["balance"] + sign * r["amount"])
+                k = "billed" if (sign == 1) == (a == UNCLEAR_OUT) else "paid"
+                it[k] = r2(it[k] + r["amount"])
+                if k == "billed" and it["entry_id"] is None:
+                    it.update(entry_id=r["id"], doc_id=r["doc_id"], doc_number=r["doc_number"], date=r["date"], partner=(r["text"] or "")[:90], bank_vs=r["bank_vs"])
+                continue
             key = (a, r["partner_id"], ref or f"#{r['doc_id']}")
             it = items.setdefault(key, {"account": a, "partner_id": r["partner_id"], "partner": r["partner"],
                                         "partner_iban": r["partner_iban"], "ibans": known.get(r["partner_id"], []), "pay_iban": None, "iban_unknown": False,
@@ -1201,7 +1294,7 @@ def open_items(company_id: int, date_to: str | None = None, only_open: bool = Tr
             it["balance"] = r2(it["balance"] + sign * r["amount"])
             is_invoice = r["doc_kind"] in ("FP", "FV", "PS", "ID")
             if is_invoice and not it["doc_number"]:
-                it["doc_number"], it["doc_id"], it["date_due"], it["date"] = r["doc_number"], r["doc_id"], r["date_due"], r["date"]
+                it["doc_number"], it["doc_id"], it["date_due"], it["date"], it["ext_number"] = r["doc_number"], r["doc_id"], r["date_due"], r["date"], r["ext_number"]
                 inv_iban = norm_iban(r["doc_iban"])     # účet uvedený na faktúre má prednosť pred hlavným účtom partnera
                 if inv_iban:
                     it["pay_iban"], it["iban_unknown"] = inv_iban, inv_iban not in it["ibans"]
@@ -1280,7 +1373,44 @@ def partner_ibans(company_id: int) -> dict[int, list[str]]:
     return out
 
 
-def get_or_create_partner(company_id: int, p: dict) -> int | None:
+def new_ibans(company_id: int) -> dict[int, str]:
+    """Hlavné účty partnerov prevzaté z dokladu, ktoré ešte nikto neoveril: {partner: účet}."""
+    return {r["id"]: norm_iban(r["iban"]) for r in db.q("SELECT id, iban FROM partners WHERE company_id=? AND iban_new=1 AND coalesce(iban, '')<>''", (company_id,))}
+
+
+def iban_states(company_id: int, pairs: list[tuple[int | None, str | None]]) -> list[dict]:
+    """Dá sa účtu príjemcu veriť? Pre dvojice (partner, účet) vráti {"state": listed | confirmed | new | None, "fs": výsledok fsiban.check}.
+      listed     dodávateľ účet oznámil Finančnej správe (len platitelia DPH) - overené bez účtovníka,
+      confirmed  účet pri partnerovi potvrdil alebo zapísal účtovník, alebo je naučený z prijatej úhrady vo výpise,
+      new        účet je len z dokladu: firma naň podľa programu ešte neplatila a nikto ho neoveril.
+    Účet z faktúry sa sám overeným nestane; podvodná faktúra by si ním inak potvrdila vlastný účet."""
+    from . import fsiban
+    known, fresh, seen = partner_ibans(company_id), new_ibans(company_id), {}
+    vats = {r["id"]: r["ic_dph"] for r in db.q("SELECT id, ic_dph FROM partners WHERE company_id=? AND ic_dph LIKE 'SK%'", (company_id,))}
+    out = []
+    for pid, iban in pairs:
+        iban = norm_iban(iban)
+        if not iban:
+            out.append({"state": None, "fs": None})
+            continue
+        if (pid, iban) not in seen:
+            fs = fsiban.check(vats.get(pid), iban)
+            ok = iban in known.get(pid, []) and fresh.get(pid) != iban
+            seen[pid, iban] = {"state": "listed" if fs == fsiban.LISTED else "confirmed" if ok else "new", "fs": fs}
+        out.append(seen[pid, iban])
+    return out
+
+
+def mark_ibans(company_id: int, items: list[dict]) -> list[dict]:
+    """Položky saldokonta na úhradu: iban_state, iban_fs a iban_unknown (účet treba pred úhradou overiť) podľa iban_states."""
+    pay = [i for i in items if i["side"] == "P" and i.get("pay_iban") and not i.get("unclear") and not i.get("gateway")]
+    for i, s in zip(pay, iban_states(company_id, [(i["partner_id"], i["pay_iban"]) for i in pay])):
+        i.update(iban_state=s["state"], iban_fs=s["fs"], iban_unknown=s["state"] == "new")
+    return items
+
+
+def get_or_create_partner(company_id: int, p: dict, trusted: bool = False) -> int | None:
+    """trusted = údaje zapísal účtovník (alebo sú z prevzatia firmy); inak je účet nového partnera z dokladu a čaká na overenie."""
     if not p or not (p.get("name") or p.get("ico") or p.get("ic_dph")):
         return None
     for key in ("ic_dph", "ico", "dic", "iban"):
@@ -1296,6 +1426,8 @@ def get_or_create_partner(company_id: int, p: dict) -> int | None:
                                  "peppol_id", "email") if p.get(k)}
     row.setdefault("name", p.get("ic_dph") or p.get("ico"))
     row["company_id"] = company_id
+    if row.get("iban") and not trusted:
+        row["iban_new"] = 1
     return db.insert("partners", row)
 
 
@@ -1330,7 +1462,7 @@ def total_gap(doc: dict, rows: list[dict]) -> float | None:
 
 
 def bulk_post(company_id: int, ids: list[int] | None = None, date_to: str | None = None, actor: str = "user", vers: dict | None = None) -> dict:
-    """Hromadné schválenie návrhov. Preskočí doklady bez riadkov a doklady s riadkom na 395 (nespárované), a doklady, ktoré sa od zobrazenia
+    """Hromadné schválenie návrhov. Preskočí doklady bez riadkov a doklady, ktoré sa od zobrazenia
     zoznamu zmenili (vers = {id: počítadlo zmien zo zoznamu})."""
     if ids is not None and not ids:         # prázdny výber nie je "všetko" (schválilo by to bez opýtania všetky návrhy)
         return {"posted": [], "skipped": []}
@@ -1354,8 +1486,8 @@ def bulk_post(company_id: int, ids: list[int] | None = None, date_to: str | None
             skipped.append({"id": d["id"], "number": d["number"], "reason": f"suma v hlavičke {_sk(d['total'])}, riadky dávajú {_sk(gap)}"})
         elif d["kind"] == "FP" and _car_warn(company_id, d["id"]):
             skipped.append({"id": d["id"], "number": d["number"], "reason": "osobné auto bez odpočtu DPH alebo s plným odpočtom (§ 85n zákona o DPH) - otvor ho a skontroluj riadky"})
-        elif any(r["md"].startswith("395") or r["d"].startswith("395") for r in rows):
-            skipped.append({"id": d["id"], "number": d["number"], "reason": "nespárovaný riadok na účte 395"})
+        elif d["kind"] == "BV" and (why := _bank_refusal(company_id, d["id"])):
+            skipped.append({"id": d["id"], "number": d["number"], "reason": why})
         elif not ids and _read_flags(d["id"]):
             # prečítaný doklad s výhradou (súčty nesedia, nízka istota) sa hromadne neschvaľuje - len výslovným výberom alebo jednotlivo
             skipped.append({"id": d["id"], "number": d["number"], "reason": "čítanie má výhrady: " + _read_flags(d["id"])})
@@ -1371,6 +1503,11 @@ def bulk_post(company_id: int, ids: list[int] | None = None, date_to: str | None
                                 "reason": "DPH v uzavretom období - nastav Odpočet DPH v období" if "DPH_UZAVRETE" in txt or "DPH je uzavreté" in txt
                                 else "dátum v zamknutom období" if "OBDOBIE_ZAMKNUTE" in txt or "zamknut" in txt else txt[:120]})
     return {"posted": posted, "skipped": skipped}
+
+
+def _bank_refusal(company_id: int, doc_id: int) -> str | None:
+    from . import bankrows
+    return bankrows.bulk_refusal(company_id, doc_id)
 
 
 def _sk(x: float) -> str:

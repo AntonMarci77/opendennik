@@ -15,7 +15,7 @@ def build() -> int:
         "vat_payer": 1, "vat_period": "M", "year": 2026, "iban": "SK2111000000002900009999",
         "oud": "8000000007", "signer": "Účtovník Demo"})
     c = db.one("SELECT * FROM companies WHERE id=?", (cid,))
-    P = lambda **k: ledger.get_or_create_partner(cid, k)
+    P = lambda **k: ledger.get_or_create_partner(cid, k, trusted=True)
     odb = P(name="Vzorový odberateľ, a. s.", ico="99000010", ic_dph="SK2099000010", country="SK", iban="SK9702000000001000000010")
     at = P(name="Muster Kunde GmbH", ic_dph="ATU99000020", country="AT")
     fo = P(name="Drobný predaj (fyzické osoby)", country="SK")

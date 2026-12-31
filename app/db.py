@@ -414,6 +414,7 @@ def shared() -> sqlite3.Connection:
 
 
 MIGRATIONS = [  # (tabuľka, stĺpec, definícia) - doplnenie stĺpcov do už existujúcej databázy
+    ("partners", "iban_new", "INTEGER DEFAULT 0"),     # 1 = hlavný účet je prevzatý z dokladu a nikto ho neoveril (ledger.iban_state)
     ("partner_ibans", "bic", "TEXT"),                  # BIC ďalšieho účtu partnera (zahraničná banka)
     ("bank_accounts", "statement_password", "TEXT"),   # heslo, ktorým banka chráni PDF výpisy posielané e-mailom; uložené čitateľne, program ním výpis otvára
     ("entries", "currency", "TEXT"), ("entries", "fc_amount", "REAL"), ("entries", "fx_rate", "REAL"),   # suma v cudzej mene a použitý kurz
@@ -432,6 +433,9 @@ MIGRATIONS = [  # (tabuľka, stĺpec, definícia) - doplnenie stĺpcov do už ex
     ("companies", "bic", "TEXT"), ("companies", "reg_text", "TEXT"), ("companies", "email", "TEXT"),
     ("companies", "due_days", "INTEGER DEFAULT 14"),
     ("companies", "uz_form", "TEXT DEFAULT 'MUJ'"),   # členenie výkazov: MUJ (mikro) alebo POD
+    ("accounts", "confirmed", "TEXT"),             # kto potvrdil účet použitý na výpise prvýkrát (schvaľovanie po skupinách)
+    ("accounts", "provider", "TEXT"),              # účet poskytovateľa platieb z tabuľky app/providers.py (315.101 až 315.199)
+    ("companies", "paypal", "TEXT"),               # PayPal firmy: prázdne = nerozhodnuté, 315 = brána, 221.x = vlastný účet
     ("accounts", "pod_row", "INTEGER"),
     ("accounts", "in_chart", "INTEGER DEFAULT 0"), ("accounts", "note", "TEXT"),   # ručné zaradenie do účtového rozvrhu, poznámka               # vlastný riadok súvahy/VZaS Úč POD pre účet (ak šablóna pripúšťa viac riadkov)
     ("companies", "oud", "TEXT"),                  # základné číslo osobného účtu daňovníka; IBAN podľa druhu dane sa z neho skladá
@@ -457,6 +461,10 @@ MIGRATIONS = [  # (tabuľka, stĺpec, definícia) - doplnenie stĺpcov do už ex
     ("users", "add_companies", "INTEGER DEFAULT 0"),      # smie zakladať firmy: pri firme, ktorú založí, je účtovníkom; okrem neho ju vidí len správca
     # počítadlo zmien: zvyšujú ho spúšťače trg_ver_*, obrazovka ho posiela späť a server odmietne zmenu zo staršieho stavu
     *((t, "ver", "INTEGER DEFAULT 0") for t in ("companies", "partners", "documents", "entries", "assets", "vehicles", "trips", "schedules")),
+    # výpisy: druh pohybu podľa kódu banky a pravidiel, prečo je riadok navrhnutý tak, kto ho schválil (celý výpis sa zaúčtuje, keď sú schválené všetky)
+    ("entries", "bank_kind", "TEXT"), ("entries", "bank_why", "TEXT"), ("entries", "bank_ok", "TEXT"),
+    ("entries", "bank_vs", "TEXT"),                # VS banky pri nevyjasnenom riadku, ktorého párovací symbol je číslo dokladu / poradie
+    ("entries", "clears_id", "INTEGER"),           # riadok, ktorý tento riadok vyjasňuje (app/unclear.py)
     ("entries", "refund_claim_id", "INTEGER"),     # žiadosť o vrátenie zahraničnej DPH; -1 = neuplatňuje sa (ostáva v nákladoch)
 ]
 
@@ -500,6 +508,7 @@ def init() -> None:
                         print(f"Nastavenie {table} id {r['id']}: účet {r['a']} sa nedal prepísať na {r['a'][:3]}, ten už má iný riadok - oprav v Nastaveniach")
                         continue
                     conn().execute(f"UPDATE {table} SET {col}=? WHERE id=?", (r["a"][:3], r["id"]))
+        conn().execute("CREATE INDEX IF NOT EXISTS ix_entries_clears ON entries(clears_id) WHERE clears_id IS NOT NULL")
         conn().execute("""DELETE FROM accounts WHERE number GLOB '[0-9][0-9][0-9].*' AND replace(substr(number, 5), '0', '') = ''
                           AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.company_id = accounts.company_id AND (e.md = accounts.number OR e.d = accounts.number))""")
         # zámok obdobia stráži databáza, takže platí pre každú cestu zápisu (denník, doklady, importy, API)

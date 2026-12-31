@@ -68,8 +68,8 @@ Ak má firma zahraničných dodávateľov (napríklad softvér alebo reklamu z E
 
 V **Dokladoch** klikni na **Nahrať súbory** a vyber výpis camt.053. Program úhrady spáruje s faktúrami podľa VS a sumy. Výpis otvor a skontroluj:
 
-- Riadok na účte **395** program nepoznal. Prepíš účet, napríklad 341 daň z príjmov, 568 poplatok, 365 pôžička od spoločníka.
-- Potom klikni na **Zaúčtovať**.
+- Pri riadku, ktorý program nepoznal, vyber účet, napríklad 341 daň z príjmov, 568 poplatok, 365 pôžička od spoločníka.
+- Potom klikni na **Zaúčtovať výpis**. Čo ostalo nerozhodnuté, pôjde na **378.999** (peniaze odišli) alebo **379.999** (peniaze prišli). Neskôr to vybavíš tlačidlom **Vyjasniť**, pred uzavretím roka musia byť oba účty prázdne.
 
 Zostatok účtu 221 v **Hlavnej knihe** k 31. 12. 2026 sa musí rovnať zostatku na poslednom výpise.
 

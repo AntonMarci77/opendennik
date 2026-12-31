@@ -4,6 +4,8 @@ annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
 click==8.5.1
+dkimpy==1.1.8
+dnspython==2.9.2
 et_xmlfile==2.0.0
 fastapi==0.168.4
 fonttools==4.69.1

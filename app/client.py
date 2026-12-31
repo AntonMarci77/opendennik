@@ -10,13 +10,13 @@ import json
 from . import auth, db, exports, invoicing, ledger, statements, vat
 
 r2 = lambda x: round(x + 1e-9, 2)
-OWED, OWING = ("311", "315"), ("321", "325")
+OWED, OWING = ("311", "315"), ("321", "325")          # zostatok pri platobnej bráne (315.101 až 315.199) nie je dlžník: položky s gateway sa vynechávajú
 
 
 def _open(cid: int, all_rows: bool) -> tuple[list[dict], list[dict]]:
     items = ledger.open_items(cid, all_rows=all_rows)
-    rec = [i for i in items if ledger.synth(i["account"]) in OWED and i["balance"] > 0]
-    pay = [i for i in items if ledger.synth(i["account"]) in OWING and i["balance"] < 0]
+    rec = [i for i in items if ledger.synth(i["account"]) in OWED and i["balance"] > 0 and not i.get("gateway")]
+    pay = [i for i in items if ledger.synth(i["account"]) in OWING and i["balance"] < 0]          # 378 a 379 (aj nevyjasnené platby) klient medzi úhradami nevidí
     return rec, pay
 
 
@@ -200,8 +200,9 @@ def payments(company: dict) -> dict:
     rec, pay = _open(cid, True)
     ident = lambda i: (i["account"], i["partner_id"], i["ref"], i["doc_number"])
     posted = {ident(i) for i in ledger.open_items(cid, only_open=False)}
-    out_pay = [{**_line(i), "key": f"o|{i['account']}|{i['partner_id'] or ''}|{i['ref'] or ''}", "approved": ident(i) in posted, "iban": i["pay_iban"],
-                "iban_checked": bool(i["pay_iban"]) and not i["iban_unknown"], "name": i["partner"], "vs": ledger.digits(i["ref"]), "doc": i["doc_number"]} for i in pay]
+    ledger.mark_ibans(cid, pay)
+    out_pay = [{**_line(i), "key": f"o|{i['account']}|{i['partner_id'] or ''}|{i['ref'] or ''}", "approved": ident(i) in posted, "iban": i["pay_iban"], "partner_id": i["partner_id"],
+                "name": i["partner"], "vs": ledger.digits(i["ref"]), "doc": i["doc_number"]} for i in pay]
     known = ledger.partner_ibans(cid)
     today = dt.date.today()
     for d in db.q("""SELECT d.*, p.name AS partner FROM documents d LEFT JOIN partners p ON p.id=d.partner_id
@@ -214,38 +215,45 @@ def payments(company: dict) -> dict:
         over = (today - dt.date.fromisoformat(d["date_due"])).days if d["date_due"] else 0
         out_pay.append({"key": f"d|{d['id']}", "approved": False, "partner": d["partner"] or d["text"], "name": d["partner"] or d["text"], "ref": d["vs"] or d["ext_number"],
                         "vs": ledger.digits(d["vs"] or d["ext_number"]), "amount": r2(d["total"]), "date_due": d["date_due"], "overdue_days": max(over, 0),
-                        "iban": iban, "iban_checked": bool(iban) and iban in mine, "doc": d["number"]})
+                        "iban": iban, "partner_id": d["partner_id"], "doc": d["number"]})
     out_rec = [{**_line(i), "approved": ident(i) in posted} for i in rec]
-    if company.get("vat_payer"):            # účet príjemcu voči zoznamu účtov oznámených Finančnej správe (ručenie za daň, § 69 ods. 13 písm. c) ZDPH)
-        from . import fsiban
-        vat_of = {p["name"]: p["ic_dph"] for p in db.q("SELECT name, ic_dph FROM partners WHERE company_id=? AND ic_dph LIKE 'SK%'", (cid,))}
-        for x in out_pay:
-            if x.get("iban") and vat_of.get(x.get("name")) and fsiban.check(vat_of[x["name"]], x["iban"]) == fsiban.NOT_LISTED:
-                x["iban_fs"] = False
+    # účet príjemcu: overený (zoznam účtov oznámených Finančnej správe, alebo ho potvrdil účtovník) alebo len prevzatý z faktúry; iban_fs=False = platiteľ DPH tento účet neoznámil
+    from . import fsiban
+    for x, s in zip(out_pay, ledger.iban_states(cid, [(x["partner_id"], x["iban"]) for x in out_pay])):
+        x["iban_checked"] = s["state"] in ("listed", "confirmed")
+        if s["fs"] == fsiban.NOT_LISTED:
+            x["iban_fs"] = False
     order = lambda xs: sorted(xs, key=lambda x: (x["date_due"] or "9999", x["partner"] or ""))
     return {"payables": order(out_pay), "receivables": order(out_rec), "vat": vat_closed(company)}
 
 
-def sepa(company: dict, payer: dict, keys: list[str], date: str | None, actor: str) -> tuple[str, list[str]]:
-    """Príkaz SEPA na vybrané záväzky. Sumy, príjemcov a účty berie zo svojho zoznamu, nie z požiadavky."""
+def sepa(company: dict, payer: dict, keys: list[str], date: str | None, actor: str, new_ok: bool = False) -> tuple[str, list[str]]:
+    """Príkaz SEPA na vybrané záväzky. Sumy, príjemcov a účty berie zo svojho zoznamu, nie z požiadavky.
+    Neoverený účet (len z faktúry) ide do príkazu, až keď to používateľ potvrdil (new_ok); zapíše sa to do histórie."""
     by_key = {p["key"]: p for p in payments(company)["payables"]}
     pay = [{"name": p["name"], "iban": p["iban"], "amount": p["amount"], "vs": p["vs"], "text": f"{company['name']} - úhrada {p['ref'] or p['doc']}"}
            for p in (by_key.get(k) for k in keys) if p]
     if not pay:
         raise ValueError("Nie je vybraná žiadna položka na úhradu")
+    unchecked = [{"partner": p["name"], "iban": p["iban"]} for p in (by_key.get(k) for k in keys) if p and p.get("iban") and not p["iban_checked"]]
+    if unchecked and not new_ok:
+        raise ValueError(NEW_ACCOUNT + ", ".join(f"{x['partner']} {x['iban']}" for x in unchecked))
     xml, skipped = exports.sepa(payer, pay, date or dt.date.today().isoformat(), "zavazky")
     from . import fsiban
     off_list = [{"partner": p["name"], "iban": p["iban"]} for p in (by_key.get(k) for k in keys) if p and p.get("iban_fs") is False]
-    db.audit(actor, company["id"], "export", "sepa", None, {"count": len(pay) - len(skipped), "skipped": skipped, "client": True,
+    db.audit(actor, company["id"], "export", "sepa", None, {"count": len(pay) - len(skipped), "skipped": skipped, "client": True, "new_accounts": unchecked,
                                                            "fs_iban": {"list_date": fsiban.state().get("list_date"), "not_listed": off_list} if company.get("vat_payer") else None,
                                                            "unapproved": sum(1 for k in keys if k.startswith("d|") and k in by_key)})
     return xml, skipped
 
 
+NEW_ACCOUNT = "Účet je len z faktúry a nikto ho neoveril - over ho u dodávateľa (telefonicky, nie podľa kontaktu z faktúry) a úhradu potvrď: "
+
+
 def still_open(cid: int, year: int) -> list[int]:
     """Faktúry vystavené pred rokom year, ktoré klient ešte potrebuje vidieť: neuhradené podľa saldokonta (s návrhmi) a zálohové faktúry neuhradené
     alebo bez vyúčtovania. Ostatné staršie doklady ukáže zoznam na požiadanie."""
-    items = [i for i in ledger.open_items(cid, all_rows=True) if ledger.synth(i["account"]) in OWED + OWING]
+    items = [i for i in ledger.open_items(cid, all_rows=True) if ledger.synth(i["account"]) in OWED + OWING and not i.get("gateway")]
     refs, ids = {(i["partner_id"], i["ref"]) for i in items if i["ref"]}, {i["doc_id"] for i in items}
     out = []
     for d in db.q("SELECT id, kind, vs, partner_id, total FROM documents WHERE company_id=? AND kind IN ('FV','FP','ZV','ZP') AND status='posted' AND date_issue<?", (cid, f"{year}-01-01")):

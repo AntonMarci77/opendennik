@@ -147,7 +147,7 @@ class FakeImap:
 
     def env(self) -> dict:
         return {"DENNIK_INBOX_HOST": "127.0.0.1", "DENNIK_INBOX_PORT": str(self.port), "DENNIK_INBOX_USER": self.user, "DENNIK_INBOX_PASSWORD": self.password,
-                "DENNIK_INBOX_TLS": "off", "DENNIK_INBOX_DOMAIN": "prijem.test", "DENNIK_INBOX_EVERY": "off"}
+                "DENNIK_INBOX_TLS": "off", "DENNIK_INBOX_DOMAIN": "prijem.test", "DENNIK_INBOX_EVERY": "off", "DENNIK_INBOX_DKIM": "off"}
 
 
 if __name__ == "__main__":

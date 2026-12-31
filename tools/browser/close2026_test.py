@@ -74,11 +74,11 @@ try:
         b.go('doklady'); pg.locator('#main input[type=file]').first.set_input_files({'name': name, 'mimeType': 'text/xml', 'buffer': raw}); wait(1800)
         d = max((x for x in docs(cid, 'BV') if x['status'] != 'posted'), key=lambda x: x['id']); pg.evaluate(f"openDoc({d['id']})"); wait(900)
         for amount, side, account in fix:
-            full = H.req('GET', f"/c/{cid}/documents/{d['id']}")['entries']; k = next((i for i, e in enumerate(full) if abs(e['amount'] - amount) < 0.005 and e[side].split('.')[0] == '395'), None)
+            full = H.req('GET', f"/c/{cid}/documents/{d['id']}")['entries']; k = next((i for i, e in enumerate(full) if abs(e['amount'] - amount) < 0.005 and e[side] in ('378.999', '379.999')), None)
             if k is None: continue          # program účet navrhol sám
-            cell = pg.locator('#pane table').first.locator(f'[data-k={side}]').nth(k); cell.fill(account); cell.press('Tab'); wait(700)
+            rid = full[k]['id']; [pg.locator('#st-groups .link-btn', has_text='▸').first.click() for _ in range(pg.locator('#st-groups .link-btn', has_text='▸').count())]; cell = pg.locator(f'#statement tr.sub:has([data-ok="{rid}"], [data-in="{rid}"])').locator('xpath=preceding-sibling::tr[1]').locator(f'[data-k={side}]'); cell.fill(account); cell.press('Tab'); wait(700)
         pg.locator('#btn-post').click(); wait(1500)
-        d = H.req('GET', f"/c/{cid}/documents/{d['id']}"); check(f'statement {name} posted without 395', d['status'] == 'posted' and not any('395' in (e['md'][:3], e['d'][:3]) for e in d['entries']), [(e['md'], e['d'], e['amount'], e['text']) for e in d['entries']]); pg.evaluate('closePane()')
+        d = H.req('GET', f"/c/{cid}/documents/{d['id']}"); check(f'statement {name} posted without unclear rows', d['status'] == 'posted' and not any(e.get('unclear') for e in d['entries']), [(e['md'], e['d'], e['amount'], e['text']) for e in d['entries']]); pg.evaluate('closePane()')
     def setup(ico, name, dic, extra):
         pg.goto(H.BASE); pg.wait_for_selector('#w-save') if extra.get('first') else None
         for k, v in {'ico': ico, 'name': name, 'dic': dic, 'street': 'Skúšobná', 'street_no': '12', 'zip': '811 01', 'city': 'Bratislava', 'year': '2026'}.items(): pg.fill('#w-' + k, v)

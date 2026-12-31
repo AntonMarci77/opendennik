@@ -311,7 +311,7 @@ nav details.kmore{display:none}
   body.client .kup input,body.client #kfile{position:absolute;width:1px;height:1px;padding:0;border:0;opacity:0;overflow:hidden}
 }
 
-/* ---- Doklad (27. 12. 2026) ---- V Dokladoch je doklad veľký vľavo a účtovanie vpravo cez celé okno (#wrap.docs), inde ostáva panel vpravo.
+/* ---- Doklad ---- V Dokladoch je doklad veľký vľavo a účtovanie vpravo cez celé okno (#wrap.docs), inde ostáva panel vpravo.
    Hranicu medzi nimi posúva .pane-split; šírka dokladu je premenná --docw. nodoc = niet čo ukázať, účtovanie je v strede. */
 .pane-bar{flex:none;margin-bottom:var(--s2)}.pane-bar h2{white-space:nowrap}.pane-bar .step{display:inline-flex;align-items:center;gap:var(--s1)}.pane-bar .step button{padding:4px 9px}
 .pane-split{display:none}
@@ -356,3 +356,17 @@ aside:not(.drag) .docview{overflow:auto}
 #sheet{position:fixed;inset:0;z-index:60;background:rgba(18,32,28,.45);overflow:auto;padding:24px 12px}#sheet:focus{outline:none}#sheet .in{max-width:940px;margin:0 auto;background:var(--bg);border-radius:8px;padding:12px}
 @media(max-width:720px){.sheet{padding:12px}.sheet .cols,.sheet .foot{grid-template-columns:1fr}#sheet .in{overflow-x:auto}}
 @media(max-width:1100px){.pane-bar #btn-big{display:none}}
+
+/* nevyjasnené platby a skupiny výpisu */
+button.mini { padding: 1px 7px; font-size: 12px; white-space: nowrap; }
+table.clear td { vertical-align: top; }
+.sthead { display: flex; gap: 8px; align-items: baseline; margin: 14px 0 6px; }
+.sthead b { white-space: nowrap; }
+.stsum { margin: 0 0 4px; }
+table.stgroups td, table.stpairs td { vertical-align: top; }
+table.stgroups td:first-child { width: 40%; }
+table.stgroups tr.stopen > td { padding: 0 0 8px 14px; background: transparent; }
+table.stgroups tr.stopen:empty { display: none; }
+button.link-btn { background: none; border: 0; padding: 0 6px 0 0; color: var(--acc, #0b5d4b); font-weight: 600; text-align: left; cursor: pointer; }
+.stchk { font-size: 12px; margin-left: auto; }
+.stdone { margin-top: 14px; }

@@ -2,7 +2,7 @@
 
 Poradie párovania: 1. otvorená položka saldokonta podľa VS a sumy, 2. splátka úveru
 z kalendára, 3. pravidlá podľa protistrany a textu (dane, odvody, poplatky),
-4. zvyšok ide ako návrh na účet 395 na ručné dočistenie.
+4. zvyšok ide na účty nevyjasnených riadkov 378.999 (peniaze odišli) a 379.999 (peniaze prišli), app/unclear.py.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from . import db, ledger, schedules, taxacct
+from . import bankrows, db, ledger, providers, schedules, taxacct
 from .ledger import r2
 
 
@@ -60,7 +60,7 @@ def parse_camt053(data: bytes) -> dict:
     for n in [x for x in stmt if _strip(x.tag) == "Ntry"]:
         amt = float(_txt(n, "Amt"))
         credit = _txt(n, "CdtDbtInd") == "CRDT"
-        text = " ".join(t.text.strip() for t in n.iter() if _strip(t.tag) in ("Ustrd", "AddtlNtryInf") and t.text)
+        text = " ".join(dict.fromkeys(t.text.strip() for t in n.iter() if _strip(t.tag) in ("Ustrd", "AddtlNtryInf", "AddtlTxInf") and t.text and t.text.strip()))
         refs = " ".join(t.text for t in n.iter() if _strip(t.tag) in ("EndToEndId", "Ref") and t.text)
         m = re.search(r"/?VS[:/]?\s*(\d{1,10})", refs + " " + text)
         party = "Dbtr" if credit else "Cdtr"
@@ -69,37 +69,49 @@ def parse_camt053(data: bytes) -> dict:
         out["entries"].append({"date": _txt(n, "BookgDt", "Dt") or (_txt(n, "BookgDt", "DtTm") or "")[:10] or _txt(n, "ValDt", "Dt") or (_txt(n, "ValDt", "DtTm") or "")[:10],
                                "amount": amt if credit else -amt, "vs": m.group(1) if m else None,
                                "name": name, "iban": _txt(acct, "IBAN") if acct is not None else None,
-                               "text": text.strip()})
+                               "text": text.strip(), "code": _txt(n, "BkTxCd", "Prtry", "Cd")})      # kód pohybu podľa banky (app/bankrows.py)
     return out
 
 
-RULES = [  # (regex na text/protistranu, účet protistrany, popis)
-    (r"da[nň] z finan[cč]n[yý]ch transakci|\bdft\b", "538", "Daň z finančných transakcií (§ 67 ods. 2 postupov účtovania)"),
-    (r"global payments|gp ?webpay|sumup|besteron|trustpay|nexi|six payment|worldline|viva ?wallet|platby kartou|pos termin",
-     "315", "Zúčtovanie platieb kartou z terminálu (§ 49 ods. 5 postupov účtovania)"),
-    (r"da[nň] z pr[ií]jmov(?! zo z[aá]visl)", "341", "Daň z príjmov právnickej osoby (overiť podľa VS)"),
-    (r"da[nň] z motorov", "345", "Daň z motorových vozidiel"),
-    (r"finan[cč]n[eé] riadite[lľ]stvo|da[nň]ov[yý] [uú]rad", "343", "Úhrada dane (overiť druh dane podľa VS)"),
-    (r"soci[aá]lna pois[tť]ov[nň]a", "336.1", "Sociálna poisťovňa"),
-    (r"d[oô]vera|v[sš]zp|union zdravotn", "336.2", "Zdravotná poisťovňa"),
-    (r"poplat(?:ok|ky)|vedenie [uú][cč]tu|bal[ií]k slu[zž]ieb", "568", "Bankový poplatok"),
-    (r"mzda|v[yý]plata", "331", "Výplata mzdy"),
+RULES = [  # (regex na text/protistranu, účet protistrany, popis, druh v skupinách výpisu; daň z transakcií, karty a hotovosť rozozná app/bankrows.py, výplaty brán app/providers.py)
+    (r"da[nň] z pr[ií]jmov(?! zo z[aá]visl)", "341", "Daň z príjmov právnickej osoby (overiť podľa VS)", "office"),
+    (r"da[nň] z motorov", "345", "Daň z motorových vozidiel", "office"),
+    (r"finan[cč]n[eé] riadite[lľ]stvo|da[nň]ov[yý] [uú]rad", "343", "Úhrada dane (overiť druh dane podľa VS)", "office"),
+    (r"soci[aá]lna pois[tť]ov[nň]a", "336.1", "Sociálna poisťovňa", "social"),
+    (r"d[oô]vera|v[sš]zp|union zdravotn", "336.2", "Zdravotná poisťovňa", "health"),
+    (bankrows.FEE_TEXT.pattern, "568", "Bankový poplatok", "fee"),
+    (r"mzda|v[yý]plata", "331", "Výplata mzdy", "wage"),
 ]
 
 
-TAX_ACCOUNTS = {"dph": "343", "zavisla": "342", "zrazka": "342", "dppo": "341", "dppo_zahr": "341", "dmv": "345"}
+TAX_ACCOUNTS = {"dph": "343", "zavisla": "342", "zrazka": "342", "dppo": "341", "dppo_zahr": "341", "dmv": "345", "dft": "345"}
 
 
 def _tax_rule(iban: str | None, on_date: str | None) -> tuple | None:
     """Platba na účet správcu dane: predčíslie v IBAN-e (Štátna pokladnica 8180) určuje druh dane, a tým aj účet -
-    preddavky na daň zo závislej činnosti 342, DPH 343, daň z príjmov právnických osôb 341, daň z motorových vozidiel 345."""
+    preddavky na daň zo závislej činnosti 342, DPH 343, daň z príjmov právnických osôb 341, daň z motorových vozidiel a daň z finančných transakcií vypočítaná mimo programu 345 (interný doklad 538 / 345)."""
     s = (iban or "").replace(" ", "").upper()
     if len(s) != 24 or not s.startswith("SK") or s[4:8] != taxacct.BANK:
         return None
     for key, (prefix, name) in taxacct.prefixes(on_date).items():
         if key in TAX_ACCOUNTS and f"{int(prefix):06d}" == s[8:14]:
-            return ("", TAX_ACCOUNTS[key], name)
+            return ("", TAX_ACCOUNTS[key], name, "office")
     return None
+
+
+def _payout(e: dict, pay_pal: str | None) -> tuple | None:
+    """Výplata od brány, terminálu, kuriéra alebo trhoviska (len pripísaná platba): účet 315.x poskytovateľa. PayPal, ktorý má firma ako vlastný
+    účet 221.x, je prevod cez 261 oboma smermi."""
+    if providers.is_paypal(e["name"], e["text"]) and (pay_pal or "").startswith("221."):
+        return ("", "261", "Prevod na vlastný účet PayPal alebo z neho, peniaze na ceste", "own")
+    p = providers.find(e["name"], e["text"], e["iban"]) if e["amount"] > 0 else None
+    if not p:
+        return None
+    num, parts = providers.ident(p, e["text"]), providers.split(e["text"])
+    why = f"Výplata: {p['name']}" + (f", {num}" if num else "")
+    if parts and abs(r2(parts[0] - parts[1]) - abs(e["amount"])) >= 0.005:
+        why = f"Výplata: {p['name']} - hrubá suma a poplatok v texte nedávajú vyplatenú sumu - over"
+    return ("", p["account"], why, "gateway")
 
 
 def _fingerprint(st: dict) -> str:
@@ -160,6 +172,8 @@ def save_account(company_id: int, data: dict) -> dict:
     if cur and db.one("SELECT currency FROM bank_accounts WHERE id=?", (cur["id"],))["currency"] != currency and \
             db.one("SELECT 1 AS x FROM entries WHERE company_id=? AND (md=? OR d=?) LIMIT 1", (company_id, account, account)):
         raise ValueError(f"Účet {account} už má pohyby - menu bankového účtu už nemožno zmeniť")
+    if providers.paypal(company_id) == account:
+        raise ValueError(f"Účet {account} patrí účtu PayPal - každý bankový účet potrebuje vlastnú analytiku")
     other = db.one("SELECT iban FROM bank_accounts WHERE company_id=? AND account=? AND iban<>?", (company_id, account, iban))
     if other:
         raise ValueError(f"Účet {account} už patrí k bankovému účtu {other['iban']} - každý bankový účet potrebuje vlastnú analytiku")
@@ -358,7 +372,8 @@ def import_statement(company_id: int, data: bytes, file_name: str | None = None,
                                                  "meta": {"iban": st["iban"], "fingerprint": _fingerprint(st), "account": bank, "currency": cur,
                                                           "opening": st["opening"], "closing": st["closing"],
                                                           "date_from": min(dates), "date_to": max(dates)}}, actor)
-    open_items = ledger.open_items(company_id)
+    open_items = [o for o in ledger.open_items(company_id) if not (o.get("unclear") or o.get("gateway"))]
+    pay_pal = providers.paypal(company_id)
     # položky podľa symbolu (bez úvodných núl) a podľa sumy v centoch: prezerať všetky pri každom pohybe trvalo vo veľkej firme sekundy
     by_vs, by_sum, used = {}, {}, set()
     for o in open_items:
@@ -384,7 +399,19 @@ def import_statement(company_id: int, data: bytes, file_name: str | None = None,
     notes, learn = [], []
     sk = lambda d: ".".join(reversed(d.split("-")))
     money = lambda v: f"{v:,.2f}".replace(",", " ").replace(".", ",")
+    own_ibans = {_norm(a["iban"]) for a in accounts(company_id)}
+    days: dict[str, list] = {}
+    for e in st["entries"]:         # platby z účtu podľa dňa: podľa nich sa pozná daň, ktorú banka poslala bez textu
+        if e["amount"] < 0 and not bankrows.digits(e.get("code")).startswith(("4000060", "4000030", "900008011", "900002011", "30000201")):
+            days.setdefault(e["date"], []).append(e)
     for e in st["entries"]:
+        # druh pohybu podľa kódu banky; kód bez textu sa vysvetľuje platbami toho istého dňa. Daň, poplatok a hotovosť sa s faktúrami nepárujú;
+        # VS pri platbe kartou dáva banka svoj (jedna ho má pri každej rovnaký), na párovanie sa nepoužije.
+        fixed = bankrows.recognise(e, [x for x in days.get(e["date"], ()) if x is not e], own_ibans)
+        if fixed:
+            e = {**e, "vs": None}
+        card = fixed if fixed and fixed["kind"] in ("card", "cardback") else None
+        fixed = None if card else fixed
         amt, credit = abs(e["amount"]), e["amount"] > 0
         base = {"date": e["date"], "amount": amt, "text": (e["name"] or "") + (" - " + e["text"] if e["text"] else ""),
                 "ref": e["vs"]}
@@ -393,7 +420,7 @@ def import_statement(company_id: int, data: bytes, file_name: str | None = None,
             hit = next((o for o in by_vs.get((e["vs"] or "").lstrip("0"), ()) if id(o) not in used and e["vs"] and o["ref"] == e["vs"] and (o["balance"] > 0) == credit
                         and abs(abs(fx._position(company_id, o["account"], e["vs"], o["partner_id"], cur)[1]) - amt) < 0.011), None)
         partner = None
-        if e["iban"]:
+        if e["iban"] and not fixed:
             pid = by_iban.get(ledger.norm_iban(e["iban"]))             # hlavný aj ďalšie účty partnera, inak zoznam Finančnej správy
             partner = {"id": pid} if pid else None
         doubt, third = None, None
@@ -414,7 +441,7 @@ def import_statement(company_id: int, data: bytes, file_name: str | None = None,
             if hit and partner and hit.get("partner_id") and hit["partner_id"] != partner["id"]:
                 third, hit = hit, None          # účet protistrany patrí inému partnerovi než položka: platí iný subjekt
         guess = None
-        if not hit and not fc and not e["vs"] and e["name"]:          # platba bez VS (kartou za blok): jediná otvorená položka s tou istou sumou a tým istým partnerom
+        if not hit and not fixed and not fc and not e["vs"] and e["name"]:          # platba bez VS (kartou za blok): jediná otvorená položka s tou istou sumou a tým istým partnerom
             from . import reader
             same = [o for k in (-1, 0, 1) for o in by_sum.get(round(amt * 100) + k, ()) if id(o) not in used and abs(abs(o["balance"]) - amt) < 0.011 and (o["balance"] > 0) == credit and o.get("partner_id")
                     and reader.same_party_name(pnames.get(o["partner_id"]), e["name"])]
@@ -426,7 +453,11 @@ def import_statement(company_id: int, data: bytes, file_name: str | None = None,
             if len(his) == 1:
                 own = his[0]
                 others = sorted({pnames.get(o["partner_id"]) or "bez partnera" for o in same if o.get("partner_id") != partner["id"]})
-        if hit:
+        if fixed:
+            row = {**base, "status": "draft", "how": fixed["why"], "bank_kind": fixed["kind"]}
+            row["md"], row["d"] = (bank, fixed["account"]) if credit else (fixed["account"], bank)
+            stats["rule"] += 1
+        elif hit:
             used.add(id(hit))
             row = {**base, "ref": hit["ref"], "partner_id": hit["partner_id"], "status": "posted", "how": "saldokonto"}
             row["md"], row["d"] = (bank, hit["account"]) if credit else (hit["account"], bank)
@@ -449,7 +480,7 @@ def import_statement(company_id: int, data: bytes, file_name: str | None = None,
             stats["rule"] += 1
         elif doubt:               # sporné spárovanie: riadok ostane nespárovaný s poznámkou a výpis sa sám nezaúčtuje
             row = {**base, "partner_id": partner["id"] if partner else None, "status": "draft", "how": doubt}
-            row["md"], row["d"] = (bank, "395") if credit else ("395", bank)
+            row["md"], row["d"] = (bank, ledger.UNCLEAR_IN) if credit else (ledger.UNCLEAR_OUT, bank)
             stats["unmatched"] += 1
         elif not fc and credit and e["vs"] and (zv := db.one("SELECT partner_id FROM documents WHERE company_id=? AND kind='ZV' AND status='posted' AND vs=?",
                                                  (company_id, e["vs"]))) and (not partner or partner["id"] == zv["partner_id"]):
@@ -472,17 +503,26 @@ def import_statement(company_id: int, data: bytes, file_name: str | None = None,
             stats["rule"] += 1
         else:
             hay = f"{e['name'] or ''} {e['text']}".lower()
-            rule = _tax_rule(e["iban"], e["date"]) or next((r for r in RULES if re.search(r[0], hay)), None)
+            rule = None if card else _tax_rule(e["iban"], e["date"]) or _payout(e, pay_pal) or next((r for r in RULES if re.search(r[0], hay)), None)
             if rule and rule[1] == "343" and no_vat:          # neplatiteľ DPH neplatí: platbu úradu bez určenej dane rozhodne účtovník
                 rule = None
-            other = rule[1] if rule else "395"
+            other = rule[1] if rule else ledger.UNCLEAR_IN if credit else ledger.UNCLEAR_OUT
             row = {**base, "partner_id": partner["id"] if partner else None, "status": "draft",
-                   "how": rule[2] if rule else "nespárované"}
+                   "how": rule[2] if rule else card["why"] if card else "nespárované", "bank_kind": rule[3] if rule else card["kind"] if card else None}
             row["md"], row["d"] = (bank, other) if credit else (other, bank)
             stats["rule" if rule else "unmatched"] += 1
+        if row.get("bank_kind") == "gateway" and row["how"].endswith("over"):         # suma v texte nesedí: rozhodne účtovník
+            row["bank_kind"] = "check"
+        if (row["how"].endswith("over") or " - over" in row["how"]) and row.get("bank_kind") is None and not ledger.no_party(row["d"] if credit else row["md"]):
+            row["bank_kind"] = "pair"           # spárované s výhradou: jeden zoznam na potvrdenie
+        row["bank_why"] = row["how"]
+        row["bank_ok"] = bankrows.AUTO if row["status"] == "posted" else None          # VS a presná suma: netreba sa pýtať
         if row["how"].endswith("over") or " - over" in row["how"]:          # poznámka pre účtovníka na karte dokladu
             notes.append(f"{sk(e['date'])} {money(amt)}{' VS ' + e['vs'] if e['vs'] else ''}: {row['how']}")
         rows.append(row)
+        if row.get("bank_kind") == "gateway" and not fc and (parts := providers.split(e["text"])) and parts[1] > 0:          # hrubá suma a poplatok sú v texte: poplatok ide proti bráne
+            rows.append({"date": e["date"], "amount": r2(parts[1]), "text": f"Poplatok z platieb {money(parts[0])} - {e['name'] or ''}".rstrip(" -"), "md": providers.FEE_ACCOUNT, "d": row["d"], "ref": None, "partner_id": None,
+                         "status": "draft", "how": "Poplatok poskytovateľa podľa textu platby (§ 70 ods. 7 postupov účtovania)", "bank_kind": "gwfee", "bank_why": "Poplatok poskytovateľa podľa textu platby (§ 70 ods. 7 postupov účtovania)", "bank_ok": None})
     # z účtu, z ktorého v tom istom výpise platili dvaja partneri (platobná brána, zberný účet), sa neučí nič
     twice = {i for i in {c["iban"] for c in learn} if len({c["partner_id"] for c in learn if c["iban"] == i}) > 1}
     learn = [c for c in learn if c["iban"] not in twice]

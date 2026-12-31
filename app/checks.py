@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from . import bank, db, ledger, vat
+from . import bank, db, ledger, unclear, vat
 from .ledger import r2
 
 MONEY = ("211", "221", "261")
@@ -80,7 +80,11 @@ def period_end(company: dict, period: str) -> dict:
 
     # 6. prechodné účty, ktoré majú byť na konci obdobia nulové
     bal = ledger.balances(cid, d2, synthetic=True)
-    for acct, name in (("395", "vnútorné zúčtovanie - nespárované pohyby z výpisov"), ("261", "peniaze na ceste")):
+    wait = [r for r in unclear.rows(cid, "e.status='posted' AND e.date<=?", (d2,))]
+    label = lambda r: {"doc_id": r["doc_id"], "label": f"{r['ref']} {_sk(r['date'])} {'-' if r['out'] else '+'}{_n(r['left'])} {r['text'] or ''}".strip()[:160]}
+    add("unclear", "warn" if wait else "ok", f"Nevyjasnené riadky z výpisov na 378.999 a 379.999 k {_sk(d2)}: {len(wait)} v sume {_n(sum(r['left'] for r in wait))} - vyjasni ich interným dokladom (Saldokonto, Na overenie)"
+        if wait else "Žiadny zaúčtovaný riadok výpisu nečaká na vyjasnenie", [label(r) for r in wait])
+    for acct, name in (("395", "vnútorné zúčtovanie - nemá riadok v súvahe"), ("261", "peniaze na ceste")):
         ks = (bal.get(acct) or {}).get("ks", 0)
         add("zero_" + acct, "warn" if abs(ks) >= 0.005 else "ok",
             f"Účet {acct} ({name}) má k {_sk(d2)} zostatok {_n(ks)}" if abs(ks) >= 0.005 else f"Účet {acct} je k {_sk(d2)} nulový")
@@ -89,7 +93,7 @@ def period_end(company: dict, period: str) -> dict:
     odd = [item(r, " - náklad proti výnosu") for r in rows if {r["md"][:1], r["d"][:1]} == {"5", "6"}]
     odd += [item(r, " - rovnaký účet na oboch stranách") for r in rows if r["md"] == r["d"] and not (r["md"][:3] == "343" and r["vat_code"])]   # samozdanenie je 343/343
     odd += [item(r, " - účet 343 bez kódu DPH") for r in rows if "343" in (r["md"][:3], r["d"][:3]) and not r["vat_code"]
-            and not ({r["md"][:3], r["d"][:3]} & {"221", "211", "261", "395", "346", "347", "378"})]
+            and not ({r["md"][:3], r["d"][:3]} & {"221", "211", "261", "395", "346", "347", "378", "379"})]
     add("odd_pairs", "warn" if odd else "ok", f"Nezvyčajné súvzťažnosti: {len(odd)}" if odd else "Žiadne nezvyčajné súvzťažnosti", odd)
 
     # 7a. doklad a jeho riadky musia mať jeden stav: zaúčtovaný doklad s návrhom riadka alebo bez riadkov, návrh so zaúčtovaným riadkom
@@ -118,8 +122,9 @@ def period_end(company: dict, period: str) -> dict:
         [{"doc_id": d["id"], "label": f"{d['number']}: hlavička {_n(d['total'])}, riadky {_n(g)}"} for d, g in gaps])
 
     # 8. saldokonto: riadky na saldokontných účtoch bez partnera alebo bez VS sa nespárujú s úhradou (mzdový doklad má zrážky na 379 súhrnne)
+    gw = ledger.gateways(cid)
     lone = [item(r, " - chýba " + " a ".join(x for x, miss in (("partner", not r["partner_id"]), ("VS", not r["ref"])) if miss)) for r in rows
-            if r["doc_kind"] != "MZ" and ({r["md"][:3], r["d"][:3]} & set(ledger.SALDO_ACCOUNTS)) and (not r["partner_id"] or not r["ref"])]
+            if r["doc_kind"] != "MZ" and any(ledger.synth(r[s]) in ledger.SALDO_ACCOUNTS and not ledger.no_party(r[s], gw) for s in ("md", "d")) and (not r["partner_id"] or not r["ref"])]
     add("open_items", "warn" if lone else "ok", f"Riadky na saldokontných účtoch (311, 321, 314, 324, 378, 379 ...) bez partnera alebo VS: {len(lone)}" if lone else "Riadky na saldokontných účtoch majú partnera aj VS", lone)
 
     if company.get("vat_payer"):
@@ -216,7 +221,12 @@ def year_end(company: dict, year: int) -> dict:
         [{"label": f"{r['name']} {_sk(r['due_date'])} {_n(r['total'])}"} for r in sch])
     # 3. účty, ktoré majú byť ku koncu roka vyrovnané, a pokladnica v mínuse
     bal = ledger.balances(cid, d2)
-    for acct, what in (("395", "nespárované platby"), ("261", "peniaze na ceste")):
+    wait = unclear.rows(cid, "e.status='posted' AND e.date<=?", (d2,))
+    for acct, what in ((ledger.UNCLEAR_OUT, "nevyjasnené výdavky z výpisov"), (ledger.UNCLEAR_IN, "nevyjasnené príjmy z výpisov")):
+        ks, mine = r2((bal.get(acct) or {}).get("ks", 0)), [r for r in wait if r["out"] == (acct == ledger.UNCLEAR_OUT)]
+        add("acct_" + acct, "err" if abs(ks) >= 0.005 or mine else "ok", f"Účet {acct} ({what}) má k {_sk(d2)} zostatok {_n(ks)}, otvorených riadkov: {len(mine)} - pred uzavretím roka ich vyjasni (Saldokonto, Na overenie)"
+            if abs(ks) >= 0.005 or mine else f"Účet {acct} ({what}) je vyrovnaný", [{"doc_id": r["doc_id"], "label": f"{r['ref']} {_sk(r['date'])} {_n(r['left'])} {r['text'] or ''}".strip()[:160]} for r in mine])
+    for acct, what in (("395", "vnútorné zúčtovanie, nemá riadok v súvahe"), ("261", "peniaze na ceste")):
         ks = r2(sum(v["ks"] for a, v in bal.items() if a.startswith(acct)))
         add("acct_" + acct, "warn" if abs(ks) >= 0.005 else "ok", f"Účet {acct} ({what}) má k {_sk(d2)} zostatok {_n(ks)} - má byť nulový" if abs(ks) >= 0.005 else f"Účet {acct} je vyrovnaný")
     neg = []

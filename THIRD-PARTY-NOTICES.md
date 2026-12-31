@@ -29,6 +29,8 @@ Nie sú súčasťou repozitára, inštalujú sa z PyPI podľa `requirements.lock
 | [annotated-types](https://pypi.org/project/annotated-types/) | 0.8.0 | MIT |
 | [anyio](https://pypi.org/project/anyio/) | 4.16.0 | MIT |
 | [click](https://pypi.org/project/click/) | 8.5.1 | BSD-3-Clause |
+| [dkimpy](https://pypi.org/project/dkimpy/) | 1.1.8 | BSD-like |
+| [dnspython](https://pypi.org/project/dnspython/) | 2.9.2 | ISC |
 | [et_xmlfile](https://pypi.org/project/et_xmlfile/) | 2.0.0 | MIT License |
 | [fastapi](https://pypi.org/project/fastapi/) | 0.168.4 | MIT |
 | [fonttools](https://pypi.org/project/fonttools/) | 4.69.1 | MIT |

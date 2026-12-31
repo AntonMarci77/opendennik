@@ -20,12 +20,11 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import unicodedata
 import zipfile
 
-from . import engine
+from . import engine, limits
 
 TYPES = {"invoice": "faktúra", "receipt": "blok (zjednodušená faktúra)", "credit_note": "dobropis",
          "proforma": "zálohová faktúra / predfaktúra", "bank_statement": "bankový výpis", "contract": "zmluva",
@@ -101,11 +100,11 @@ def unpack(data: bytes, filename: str) -> list[tuple[str, bytes]]:
             f.write(data)
         ok = False
         for t in tools:
-            try:
-                r = subprocess.run([a.format(src=src, dst=dst) for a in t], capture_output=True, timeout=120)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if r.returncode == 0 and any(files for _, _, files in os.walk(dst)):
+            try:                        # strop sa meria už počas rozbaľovania: malý archív by inak stihol zaplniť disk
+                code = limits.run([a.format(src=src, dst=dst) for a in t], dst, MAX_BYTES)
+            except OverflowError:
+                raise ReadError(f"Archív {filename} je priveľký (najviac {MAX_FILES} súborov a {MAX_BYTES // 1024 // 1024} MB po rozbalení)") from None
+            if code == 0 and any(files for _, _, files in os.walk(dst)):
                 ok = True
                 break
             shutil.rmtree(dst, ignore_errors=True)
@@ -157,7 +156,7 @@ IMG_FORMATS = ("JPEG", "PNG", "WEBP", "TIFF", "GIF")      # len druhy, ktoré pr
 
 def image_jpeg(data: bytes, heic: bool = False) -> bytes:
     """Fotka otočená podľa EXIF, zmenšená na IMG_EDGE a uložená ako JPEG. HEIC potrebuje knižnicu pillow-heif."""
-    from PIL import Image, ImageOps
+    from PIL import Image
     if heic:
         try:
             import pillow_heif
@@ -165,12 +164,20 @@ def image_jpeg(data: bytes, heic: bool = False) -> bytes:
         except ImportError:
             raise ReadError("Fotku HEIC program neotvorí bez knižnice pillow-heif (pip install pillow-heif) - pošli ju ako JPG alebo PDF") from None
     try:
-        im = ImageOps.exif_transpose(Image.open(io.BytesIO(data), formats=IMG_FORMATS + (("HEIF",) if heic else ())))
-        im = im.convert("RGB")
-        im.thumbnail((IMG_EDGE, IMG_EDGE))
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=85)
-        return buf.getvalue()
+        with limits.heavy:
+            im = Image.open(io.BytesIO(data), formats=IMG_FORMATS + (("HEIF",) if heic else ()))
+            if im.width * im.height > (limits.PIXELS_JPEG if im.format in ("JPEG", "MPO") else limits.PIXELS):
+                raise ReadError(limits.BIG_IMAGE)
+            im.draft("RGB", (IMG_EDGE, IMG_EDGE))               # veľký JPEG sa rozbalí rovno zmenšený, na ostatné druhy nemá vplyv
+            turn = im.getexif().get(0x0112, 1)
+            im = im.convert("RGB")
+            im.thumbnail((IMG_EDGE, IMG_EDGE))
+            ops = {2: (0,), 3: (3,), 4: (1,), 5: (5,), 6: (4,), 7: (6,), 8: (2,)}.get(turn, ())      # natočenie podľa EXIF až na zmenšenej kópii
+            for op in ops:
+                im = im.transpose(Image.Transpose(op))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=85)
+            return buf.getvalue()
     except ReadError:
         raise
     except Exception:
@@ -185,7 +192,8 @@ def pdf_images(data: bytes, limit: int = 8) -> list[bytes]:
         raise ReadError("Sken v PDF sa pre tento stroj nedá zmeniť na obrázky bez knižnice pypdfium2 (pip install pypdfium2)") from None
     doc, out = pypdfium2.PdfDocument(data), []
     for i in range(min(len(doc), limit)):
-        im = doc[i].render(scale=2).to_pil().convert("RGB")
+        w, h = doc[i].get_size()                   # strana s nezmyselnými rozmermi: mierka tak, aby obrázok nepresiahol dvojnásobok IMG_EDGE
+        im = doc[i].render(scale=min(2, 2 * IMG_EDGE / max(w, h, 1))).to_pil().convert("RGB")
         im.thumbnail((IMG_EDGE, IMG_EDGE))
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=85)
@@ -478,12 +486,19 @@ PAYROLL_FIELDS = ("gross", "sick_pay", "meal_allowance", "employee_social", "emp
 def office_text(data: bytes, filename: str = "", limit: int = 60000) -> str:
     """Text dokumentu Word (.docx) alebo tabuľky Excel (.xlsx) pre model: odseky a riadky tabuliek, bunky oddelené zvislou čiarou.
     Staré formáty .doc a .xls, prezentácie a OpenDocument sa nečítajú."""
-    import io
+    with limits.heavy:
+        return _office_text(data, limit)
+
+
+def _office_text(data: bytes, limit: int) -> str:
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
         names = set(z.namelist())
+        limits.office(data)
     except zipfile.BadZipFile:
         raise ReadError("Súbor sa nedá otvoriť") from None
+    except ValueError as e:
+        raise ReadError(str(e)) from None
     if "word/document.xml" in names:
         from xml.etree import ElementTree as ET
         W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -735,6 +750,12 @@ UNSURE = ("Nedá sa spoľahlivo určiť, či túto faktúru firma vystavila aleb
           "Rozhodni tlačidlom: Je to prijatá faktúra, alebo Zaevidovať ako vystavenú.")
 UNSURE_ADVANCE = ("Nedá sa spoľahlivo určiť, či túto zálohovú faktúru firma vystavila alebo prijala ({0}). Ako prijatú ju zaeviduj len vtedy, "
                   "keď ju firma naozaj dostala od dodávateľa.")
+
+
+def not_ours(company: dict, read: dict) -> bool:
+    """Prečítaná faktúra, na ktorej firma nie je ani dodávateľ, ani odberateľ (iná firma, súkromná osoba): vystavená ani prijatá faktúra z nej nebude."""
+    sup, cus = read.get("supplier") or {}, read.get("customer") or {}
+    return bool(cus) and (read.get("party") or {}).get("role") != "unknown" and not is_party(company, sup) and not is_party(company, cus)
 
 
 def triage(company: dict, d: dict) -> dict:

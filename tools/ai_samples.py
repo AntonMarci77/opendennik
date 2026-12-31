@@ -365,7 +365,7 @@ def build(target: Path) -> dict:
 
 
 def registers(target: Path, me: dict = ME) -> dict:
-    """Doklady, z ktorých vznikajú záznamy v evidenciách (27. 12. 2026): faktúra za osobné auto, nájomná zmluva firmy a nájomná zmluva cudzích strán.
+    """Doklady, z ktorých vznikajú záznamy v evidenciách: faktúra za osobné auto, nájomná zmluva firmy a nájomná zmluva cudzích strán.
     Odpovede modelu sú v tvare, v akom ich model naozaj vracia, aj s kódom spolu s popisom. Vráti {názov súboru: obsah}."""
     rec = target / "zaznamy"
     rec.mkdir(parents=True, exist_ok=True)

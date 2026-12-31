@@ -14,7 +14,7 @@ import io
 import re
 import unicodedata
 
-from . import db, imports, ledger
+from . import db, imports, ledger, limits
 
 r2 = ledger.r2
 HEAD = {"account": ("ucet", "cislo uctu", "synteticky ucet", "su"), "name": ("nazov", "nazov uctu"), "md": ("konecny stav md", "zostatok md", "ks md", "konecny zostatok md", "md", "ma dat"),
@@ -30,6 +30,7 @@ def _norm(s) -> str:
 def _table(raw: bytes) -> list[list[str]]:
     if raw[:2] == b"PK":
         from openpyxl import load_workbook
+        limits.office(raw)
         ws = load_workbook(io.BytesIO(raw), read_only=True, data_only=True).worksheets[0]
         return [["" if v is None else v.isoformat()[:10] if hasattr(v, "isoformat") else str(v) for v in row] for row in ws.iter_rows(values_only=True)]
     try:

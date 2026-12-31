@@ -33,9 +33,9 @@ from . import periodic
 from . import ozn4311
 from . import billing, ipostar, mailer
 from . import jobs, digest
-from . import mailbox, rules, fsiban, activity, offices
+from . import mailbox, rules, fsiban, activity, limits, offices
 from . import terms
-from . import cars, docview, suggest
+from . import bankrows, cars, docview, providers, suggest, unclear
 from . import ai, assets, auth, backup, bank, chart, checks, client as clientview, client_report, db, dividends, dmv, efiling, engine, intake, notes as notesmod, reader, fx, taxpay, exports, forms_pdf, imports, invoicing, ledger, odoo, opening, payroll, peppol, refund, registers, reports_pdf, schedules, seed, statements, taxacct, vat, vehicles
 
 STATIC = Path(__file__).parent / "static"
@@ -45,6 +45,9 @@ STATIC = Path(__file__).parent / "static"
 async def _lifespan(_: FastAPI):
     db.init()
     seed.seed_static()
+    n = unclear.migrate()           # návrhy na 395 zo staršej verzie idú na 378.999 a 379.999
+    if n:
+        print(f"Nevyjasnené riadky: {n} návrhov z účtu 395 presunutých na 378.999 a 379.999")
     task = asyncio.create_task(_backup_loop())
     # čítanie nahratých dokladov na pozadí; DENNIK_AI_QUEUE=off ho vypne (testy čítajú cez /read?wait=1)
     reading = asyncio.create_task(intake.worker(_write_lock, _store_file)) if os.environ.get("DENNIK_AI_QUEUE") != "off" else None
@@ -120,7 +123,7 @@ STARTED = dt.datetime.now().isoformat(timespec="seconds")
 # Dokumentácia API je vlastná stránka bez cudzieho kódu (docs_page). Swagger z CDN by bežal na adrese programu s právami prihláseného správcu
 # (v režime jedného používateľa s právom na všetko), preto sa načíta len na výslovné želanie: DENNIK_DOCS=swagger.
 _SWAGGER = os.environ.get("DENNIK_DOCS", "").strip().lower() == "swagger"
-app = FastAPI(title="OpenDenník - účtovný systém", version="0.2.0", lifespan=_lifespan, docs_url="/docs" if _SWAGGER else None, redoc_url=None,
+app = FastAPI(title="OpenDenník - účtovný systém", version="0.3.0", lifespan=_lifespan, docs_url="/docs" if _SWAGGER else None, redoc_url=None,
               description="Denník ako jadro; DPH, KV, SV, OSS, hlavná kniha, závierka, DPPO, zmluvy s kalendárom, Peppol.")
 
 
@@ -155,12 +158,13 @@ def _storage(cid: int) -> dict | None:
     return {"pct": pct, "used_mb": round(_used(cid) / 2 ** 20), "quota_mb": QUOTA_MB} if pct >= 80 else None
 
 
-def _quota(cid: int, c: dict, size: int) -> None:
+def _quota(cid: int, c: dict, size: int, inside: int = 0) -> None:
     """Pred uložením nahratého súboru: jeden súbor do UPLOAD_MB, firma spolu do QUOTA_MB. Pri prekročení 80 % dostanú správcovia
     e-mail (ak program posiela poštu) a riadok v histórii, najviac raz za 7 dní na firmu."""
     import time
     if size > UPLOAD_MB * 2 ** 20:
         raise HTTPException(413, _too_big(size))
+    size += inside                      # obsah archívu: do limitu firmy sa ráta to, čo sa naozaj uloží
     quota = QUOTA_MB * 2 ** 20
     if _used(cid) + size > quota and _used(cid, fresh=True) + size > quota:
         raise HTTPException(413, f"Miesto na prílohy firmy {c['name']} je plné ({QUOTA_MB} MB) - súbor sa neuložil. Povedz to účtovníkovi alebo správcovi programu")
@@ -276,7 +280,8 @@ async def _transaction(request: Request, call_next):
     size = request.headers.get("content-length")
     if size and size.isdigit() and int(size) > (UPLOAD_MB if _UPLOAD_PATH.search(request.url.path) else BODY_MB) * 2 ** 20:
         return _server_headers(Response(json.dumps({"detail": _too_big(int(size))}, ensure_ascii=False), status_code=413, media_type="application/json"))
-    await request.body()
+    if stop := await _body_guard(request):
+        return stop
     _go_on.set(request.headers.get("x-go-on") == "1")
     if (seen := request.headers.get("x-restored")) and seen != db.restore_mark():
         return _no_store(request, _server_headers(_restored()))
@@ -323,6 +328,42 @@ async def _transaction(request: Request, call_next):
         return _no_store(request, _server_headers(resp))
     finally:
         _write_lock.release()
+
+
+ANON_KB, ANON_WAIT, BODY_WAIT = 64, 20.0, 600.0         # prihlasovacie cesty: kB a sekundy; prihlásený nahráva aj cez pomalú linku
+_ANON = re.compile(r"/api/v1/(login(/code)?|password/(forgot|reset)|logout)")
+
+
+async def _body_guard(request: Request) -> Response | None:
+    """Telo požiadavky sa v režime servera číta do pamäte až po overení, kto ju posiela: bez relácie alebo kľúča API odpovie 401 a nečíta nič, cesty prihlásenia
+    majú strop ANON_KB. Strop platí aj pre telo bez Content-Length (chunked) a celé telo musí prísť do ANON_WAIT, prihlásenému do BODY_WAIT sekúnd."""
+    say = lambda code, text: _no_store(request, _server_headers(Response(json.dumps({"detail": text}, ensure_ascii=False), status_code=code, media_type="application/json",
+                                                                         headers={"X-Build": BUILD, "Connection": "close"})))
+    wait, path, cap = BODY_WAIT, request.url.path, (UPLOAD_MB if _UPLOAD_PATH.search(request.url.path) else BODY_MB) * 2 ** 20
+    if auth.server():
+        if _ANON.fullmatch(path):
+            cap, wait = ANON_KB * 1024, ANON_WAIT
+        else:
+            key = request.headers.get("x-api-key")
+            with db.reading():
+                known = db.one("SELECT 1 AS x FROM api_keys WHERE key=?", (key,)) if key else auth.user_of(request.cookies.get(auth.COOKIE))
+            if not known:
+                return say(401, "Neplatný API kľúč" if key else "Prihlás sa")
+    size = request.headers.get("content-length") or ""
+    if size.isdigit() and int(size) > cap:
+        return say(413, "Požiadavka je priveľká")
+    parts, got = [], 0
+    try:
+        async with asyncio.timeout(wait if auth.server() else None):
+            async for chunk in request.stream():
+                got += len(chunk)
+                if got > cap:
+                    return say(413, "Požiadavka je priveľká")
+                parts.append(chunk)
+    except TimeoutError:
+        return say(408, "Požiadavka neprišla celá včas - skús to znova")
+    request._body = b"".join(parts)
+    return None
 
 
 LOCK_WAIT = 20.0
@@ -704,6 +745,11 @@ def _sent_row(cid: int, eid: int, change: dict | None, a: Actor) -> None:
         _sent_guard(cid, r["doc_id"])
 
 
+def _by_hand(a: Actor) -> bool:
+    """Účet partnera zapisuje človek, ktorý smie účtovať - taký účet je overený. Kľúč stroja (integrácia) ho len prenáša z dokladu."""
+    return a.role == "full" and not a.company_id and not a.name.startswith("api:")
+
+
 def _admin(a: Actor) -> None:
     """Veci nad rámec jednej firmy (nová firma, používatelia, kľúče, kurzy, zálohy): správca kancelárie; v režime jedného používateľa miestny počítač."""
     if a.company_id or (a.user and not a.user["admin"]):
@@ -989,7 +1035,7 @@ def logout(request: Request, response: Response):
 @app.get(P + "/overview", tags=["správa"])
 def overview(a: Actor = Depends(actor)):
     """Moje firmy: riadok za každú firmu, ku ktorej má volajúci prístup - čakajúce doklady (počet, najstarší), nespárované
-    riadky banky (návrhy na 395), posledný zaúčtovaný deň, prvé neuzavreté obdobie DPH s termínom, zámky a uzavretý rok.
+    riadky banky (378.999 a 379.999, zaúčtované aj v návrhoch), posledný zaúčtovaný deň, prvé neuzavreté obdobie DPH s termínom, zámky a uzavretý rok.
     Klient dostane len názov, rolu a počet svojich dokladov, ktoré čakajú u účtovníka."""
     cs = auth.companies_of(a.user) if a.user else db.q("SELECT * FROM companies WHERE id=?", (a.company_id,)) if a.company_id else db.q("SELECT * FROM companies ORDER BY name")
     today, out = dt.date.today().isoformat(), []
@@ -1004,8 +1050,8 @@ def overview(a: Actor = Depends(actor)):
                    "WHERE company_id=? AND status IN ('inbox', 'proposed')" + kinds, (c["id"],))
         row = {"id": c["id"], "name": c["name"], "ico": c["ico"], "role": role, "year": c["year"], "waiting": w["n"], "oldest": w["oldest"], "mine": c["id"] in mine}
         if not client:
-            b = db.one("SELECT count(*) AS n, coalesce(sum(amount), 0) AS s FROM entries WHERE company_id=? AND status='draft' AND (md LIKE '395%' OR d LIKE '395%')", (c["id"],))
-            row.update(bank_rows=b["n"], bank_sum=round(b["s"], 2), locked_until=c["locked_until"], vat_locked_until=c["vat_locked_until"],
+            b = unclear.counts(c["id"])
+            row.update(bank_rows=b["n"], bank_sum=b["s"], locked_until=c["locked_until"], vat_locked_until=c["vat_locked_until"],
                        last_posted=db.one("SELECT max(date) AS d FROM entries WHERE company_id=? AND status='posted'", (c["id"],))["d"],
                        year_closed=bool(db.one("SELECT 1 AS x FROM documents WHERE company_id=? AND kind='UZ' AND date_tax=?", (c["id"], f"{c['year']}-12-31"))), vat=None,
                        storage=_storage(c["id"]), mail_held=held.get(c["id"], 0),
@@ -1164,7 +1210,7 @@ def company_update(cid: int, data: dict = Body(...), a: Actor = Depends(full), c
         closed = db.one("SELECT max(date_tax) AS d FROM documents WHERE company_id=? AND kind='UZ'", (cid,))["d"]
         if closed and (data["locked_until"] or "") < closed:
             raise HTTPException(400, f"Rok {closed[:4]} je uzavretý - zámok nemôže byť pred {'.'.join(reversed(closed.split('-')))}. Na opravu najprv zruš uzávierku roka (Závierka a daň, Uzávierka roka).")
-    row = {k: v for k, v in data.items() if k in c and k not in ("id", "ver", "vat_locked_until")}      # zámok DPH mení len uzavretie a otvorenie obdobia
+    row = {k: v for k, v in data.items() if k in c and k not in ("id", "ver", "vat_locked_until", "paypal")}      # zámok DPH mení len uzavretie a otvorenie obdobia
     db.update("companies", cid, row)
     changed = {k: [c[k], v] for k, v in row.items() if c[k] != v}
     if changed:
@@ -1442,7 +1488,7 @@ def partner_create(cid: int, data: dict = Body(...), c: dict = Depends(company),
     found = ledger.find_partner(cid, {k: v for k, v in data.items() if k not in ("person", "only_new")}) if data.get("only_new") else None
     if found:
         return {**{k: v for k, v in (db.one("SELECT * FROM partners WHERE id=?", (found,)) or {}).items() if k != "person"}, "exists": True}
-    pid = ledger.get_or_create_partner(cid, {k: v for k, v in data.items() if k not in ("person", "only_new")})
+    pid = ledger.get_or_create_partner(cid, {k: v for k, v in data.items() if k not in ("person", "only_new")}, trusted=_by_hand(a))
     db.commit()
     return {k: v for k, v in (db.one("SELECT * FROM partners WHERE id=?", (pid,)) or {}).items() if k != "person"}
 
@@ -1452,12 +1498,14 @@ def partner_update(cid: int, pid: int, data: dict = Body(...), c: dict = Depends
     cur = db.one("SELECT * FROM partners WHERE id=? AND company_id=?", (pid, cid))
     if not cur:
         raise HTTPException(404, "Partner neexistuje")
-    row = {k: (v if v != "" else None) for k, v in data.items() if k in cur and k not in ("id", "ver", "company_id", "person")}
+    row = {k: (v if v != "" else None) for k, v in data.items() if k in cur and k not in ("id", "ver", "company_id", "person", "iban_new")}
     if "ic_dph" in row and row["ic_dph"] != cur["ic_dph"]:
         row.update(vies_valid=None, vies_checked=None, vies_name=None)
     for k in ("ic_dph", "ico", "dic", "iban"):
         if row.get(k):
             row[k] = re.sub(r"\s+", "", str(row[k])).upper() if k != "iban" else re.sub(r"\s+", "", str(row[k])).upper()
+    if "iban" in row and ledger.norm_iban(row["iban"]) != ledger.norm_iban(cur["iban"]):       # účet zapísal účtovník; uloženie karty bez zmeny účtu ho neoveruje
+        row["iban_new"] = 0
     warning = None
     if ("ic_dph" in row and (row["ic_dph"] or None) != (cur["ic_dph"] or None)) or ("ico" in row and (row["ico"] or None) != (cur["ico"] or None)):
         lock = c.get("vat_locked_until") or ""
@@ -1475,6 +1523,7 @@ def partner_update(cid: int, pid: int, data: dict = Body(...), c: dict = Depends
 @app.post(P + "/c/{cid}/partners/{pid}/ibans", tags=["číselníky"])
 def partner_iban_add(cid: int, pid: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(full)):
     """Ďalší bankový účet partnera (hlavný je v poli iban partnera). Použije sa pri párovaní výpisov a dá sa vybrať pri úhrade.
+    Pri hlavnom účte prevzatom z faktúry ten istý účet = účtovník ho overil (partners.iban_new sa zloží).
     bic je nepovinný (pri slovenskom účte ho program pozná z kódu banky)."""
     p = db.one("SELECT id, iban FROM partners WHERE id=? AND company_id=?", (pid, cid))
     if not p:
@@ -1483,6 +1532,10 @@ def partner_iban_add(cid: int, pid: int, data: dict = Body(...), c: dict = Depen
     if not exports.iban_ok(iban):
         raise HTTPException(400, "IBAN nemá platný tvar alebo kontrolné číslo")
     owner = ledger.partner_by_iban(cid, iban)
+    if owner == pid and ledger.new_ibans(cid).get(pid) == iban:
+        db.run("UPDATE partners SET iban_new=0 WHERE id=?", (pid,))
+        db.audit(a.name, cid, "confirm", "partner_iban", pid, {"iban": iban})
+        return {"iban": iban, "confirmed": True}
     if owner:
         raise HTTPException(400, "Tento IBAN už partner má" if owner == pid else "Tento IBAN už patrí inému partnerovi")
     bic = re.sub(r"\s", "", str(data.get("bic") or "")).upper() or None
@@ -1501,6 +1554,20 @@ def partner_iban_delete(cid: int, pid: int, iid: int, c: dict = Depends(company)
     db.run("DELETE FROM partner_ibans WHERE id=?", (iid,))
     db.audit(a.name, cid, "delete", "partner_iban", pid, {"iban": r["iban"]})
     return {"ok": True}
+
+
+@app.get(P + "/c/{cid}/providers", tags=["číselníky"])
+def providers_list(cid: int, c: dict = Depends(company)):
+    """Poskytovatelia platieb a ich stále účty 315.x (v každej firme rovnaké), nastavenie PayPalu a terminál pre platby kartou z eKasa."""
+    return {"rows": providers.listing(cid), "paypal": providers.paypal(cid), "paypal_suggest": providers.paypal_suggest(cid), "terminal": providers.terminal_account(cid)}
+
+
+@app.put(P + "/c/{cid}/paypal", tags=["číselníky"])
+def paypal_set(cid: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(full)):
+    """PayPal firmy: mode gateway = brána 315.110, mode account = vlastný účet 221.x (account; bez neho prvá voľná analytika), keď klient z PayPalu aj platí."""
+    r = providers.set_paypal(cid, str(data.get("mode") or ""), data.get("account"), a.name)
+    db.commit()
+    return r
 
 
 @app.get(P + "/c/{cid}/cash-desks", tags=["číselníky"])
@@ -1831,7 +1898,7 @@ def _before_books(cid: int, date: str | None, doc_id: int | None = None) -> None
         raise HTTPException(400, f"Dátum {'.'.join(reversed(str(date).split('-')))} je pred prvým účtovným rokom vedeným v programe ({first[:4]}) - riadok by v ňom chýbal. Zapíš dátum účtovania v roku {first[:4]}, deň dodania uveď v texte alebo na doklade; starý dátum sa zapíše len s potvrdením")
 
 
-OWNED = {"doc_id": "documents", "partner_id": "partners", "center_id": "centers", "project_id": "centers", "vehicle_id": "vehicles"}
+OWNED = {"clears_id": "entries", "doc_id": "documents", "partner_id": "partners", "center_id": "centers", "project_id": "centers", "vehicle_id": "vehicles"}
 
 
 def _owned(cid: int, e: dict) -> None:
@@ -1843,7 +1910,7 @@ def _owned(cid: int, e: dict) -> None:
             except (TypeError, ValueError):
                 ok = None
             if not ok:
-                raise HTTPException(404, "Doklad, partner, stredisko alebo vozidlo z požiadavky v tejto firme neexistuje")
+                raise HTTPException(404, "Doklad, partner, stredisko, vozidlo alebo riadok z požiadavky v tejto firme neexistuje")
 
 
 def _resolve(cid: int, e: dict) -> dict:
@@ -1936,6 +2003,10 @@ def entry_create(cid: int, e: dict = Body(...), c: dict = Depends(company), a: A
         e["status"] = "draft"               # riadok do návrhu dokladu je návrh: zaúčtuje sa s dokladom, nie pred ním
     if not e.get("other_year"):
         _before_books(cid, e.get("date"), e["doc_id"])
+    for k in ("bank_kind", "bank_why", "bank_ok"):       # druh pohybu a schválenie riadka výpisu zapisuje len program
+        e.pop(k, None)
+    e.pop("clears_id", None) if not unclear.touches({k: ledger.plain(str(e.get(k) or "")) for k in ("md", "d")}) else None
+    unclear.prepare(cid, e)
     e["ref"] = ledger.pair_symbol(cid, ledger.plain(e.get("md")), ledger.plain(e.get("d")), e.get("partner_id"), e.get("ref"))
     ask = None if e.pop("force", None) else ledger.paid_twice(cid, [e])
     if ask:
@@ -1985,10 +2056,16 @@ def entry_update(cid: int, eid: int, e: dict = Body(...), c: dict = Depends(comp
         e = {k: v for k, v in e.items() if k != "status" or v == "draft"}
     _sent_row(cid, eid, e, a)
     _issued_row(cid, eid, e)
+    unclear.guard_row(cid, eid, e)
     _check_year(c, e, "date")
     if e.get("date") and not e.get("other_year"):
         _before_books(cid, e["date"], (db.one("SELECT doc_id FROM entries WHERE id=? AND company_id=?", (eid, cid)) or {}).get("doc_id"))
     e = _resolve(cid, e)
+    was = db.one("SELECT * FROM entries WHERE id=? AND company_id=?", (eid, cid)) or {}
+    unclear.prepare(cid, e, was)
+    e.pop("_bank_kind", None)
+    if was.get("bank_kind") and was["status"] == "draft" and any(k in e and ledger.plain(str(e[k] or "")) != was[k] for k in ("md", "d")):
+        e["_bank_kind"] = "hand"
     if e.get("ref"):
         row = {**(db.one("SELECT md, d, partner_id FROM entries WHERE id=? AND company_id=?", (eid, cid)) or {}), **{k: e[k] for k in ("md", "d", "partner_id") if k in e}}
         e["ref"] = ledger.pair_symbol(cid, ledger.plain(row.get("md")), ledger.plain(row.get("d")), row.get("partner_id"), e["ref"])
@@ -2015,6 +2092,7 @@ def entry_delete(cid: int, eid: int, c: dict = Depends(company), a: Actor = Depe
     _system_doc(db.one("SELECT source FROM documents WHERE id=?", (before["doc_id"],)) if before["doc_id"] else None)
     _sent_row(cid, eid, None, a)
     _issued_row(cid, eid, None)
+    unclear.guard_row(cid, eid, None)
     link = db.one("SELECT d.number FROM asset_items i JOIN documents d ON d.id=i.doc_id WHERE i.doc_id=? LIMIT 1", (before["doc_id"],))
     if link:        # zmazaný riadok by v evidencii majetku ostal ako zaúčtovaný odpis a po doklade by ostal prázdny obal
         raise HTTPException(400, f"Riadok odpisu vytvorila evidencia majetku - vráť doklad {link['number']} do návrhu a zmaž ho celý, odpis sa tým vráti medzi nezaúčtované")
@@ -2116,6 +2194,9 @@ def _doc(cid: int, did: int) -> dict:
         ledger.pairing(cid, d["entries"])
     if d["kind"] == "BV":
         d["bank"] = bank.reconcile(cid, d)
+        d["groups"] = bankrows.view(cid, d, d["entries"])
+    if d["kind"] == "EK":       # platby kartou: účet terminálu na výber, predvolený podľa firmy
+        d["terminal"] = {"account": (d["meta"] or {}).get("card_account") or providers.terminal_account(cid), "list": [{"account": p["account"], "name": p["name"]} for p in providers.ALL if p["kind"] in (providers.TERMINAL, providers.GATEWAY)]}
     if d["kind"] == "ZV":
         d["paid"] = invoicing.advance_paid(cid, d["vs"], d["partner_id"])
         d["linked"] = [{k: v for k, v in l.items() if k != "invoice"} for l in invoicing.linked(cid, did)]
@@ -2125,11 +2206,15 @@ def _doc(cid: int, did: int) -> dict:
             d["ipostar"]["unclear"] = True
     if d["kind"] in invoicing.TITLES:
         d["to_pay"] = invoicing.amount_due(d)
+    if d["status"] == "inbox" and (d["meta"] or {}).get("read"):
+        d["not_ours"] = reader.not_ours(db.one("SELECT * FROM companies WHERE id=?", (cid,)), d["meta"]["read"])
     d["links"] = _links_of_doc(cid, did)
     d["suggest"] = suggest.of(cid, d)
     d["car"] = cars.state(cid, d)
     d["suggest_lost"] = suggest.trace(d["meta"] or {}) if d["status"] not in ("posted", "settled") else []
     d["prior"] = _prior(cid, d)
+    if d["kind"] in ("FP", "ZP") and d["partner_id"] and (d["meta"] or {}).get("iban"):       # účet na úhradu z faktúry: overený alebo nový
+        d["pay_account"] = {"iban": ledger.norm_iban(d["meta"]["iban"]), **ledger.iban_states(cid, [(d["partner_id"], d["meta"]["iban"])])[0]}
     if d["kind"] == "ZP":
         d["paid"] = invoicing.received_paid(cid, d["vs"], d["partner_id"])
         d["linked"] = [{k: l[k] for k in ("id", "number", "ext_number", "total", "status", "type")} for l in invoicing.received_linked(cid, did)]
@@ -2228,7 +2313,7 @@ def document_create(cid: int, data: dict = Body(...), c: dict = Depends(company)
     _owned(cid, data)
     if data.get("partner") and not data.get("partner_id"):
         p = data["partner"] if isinstance(data["partner"], dict) else {"name": data["partner"]}
-        data["partner_id"] = ledger.get_or_create_partner(cid, p)
+        data["partner_id"] = ledger.get_or_create_partner(cid, p, trusted=_by_hand(a))
     if data.get("kind") == "FP" and data.get("partner_id") and str(data.get("ext_number") or "").strip() and not data.get("force"):
         dup = ledger.same_invoice(cid, data["partner_id"], data["ext_number"])
         if dup:         # tá istá faktúra dodávateľa druhý raz: nič sa nezapíše, kým to používateľ nepotvrdí
@@ -2560,10 +2645,11 @@ def client_payments(cid: int, c: dict = Depends(company)):
 
 @app.post(P + "/c/{cid}/client/sepa", tags=["klient"])
 def client_sepa(cid: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(actor)):
-    """Príkaz SEPA (pain.001) na položky vybrané kľúčom zo zoznamu client/payments; from_iban = účet firmy, date = deň splatnosti príkazu."""
+    """Príkaz SEPA (pain.001) na položky vybrané kľúčom zo zoznamu client/payments; from_iban = účet firmy, date = deň splatnosti príkazu.
+    new_ok = používateľ potvrdil platbu na účty, ktoré sú len z faktúry (iban_checked = false); bez toho sa príkaz s nimi odmietne."""
     if a.role not in ("full", "client"):
         raise HTTPException(403, "Na túto operáciu treba oprávnenie účtovníka alebo správcu")
-    xml, skipped = clientview.sepa(c, _payer(cid, c, data.get("from_iban")), [str(k) for k in data.get("keys") or []], data.get("date"), a.name)
+    xml, skipped = clientview.sepa(c, _payer(cid, c, data.get("from_iban")), [str(k) for k in data.get("keys") or []], data.get("date"), a.name, data.get("new_ok") is True)
     return Response(xml, media_type="application/xml", headers={"Content-Disposition": _disposition("uhrady.xml"),
                                                                 "X-Skipped": urllib.parse.quote("; ".join(skipped))})
 
@@ -2698,7 +2784,7 @@ def _write_proposal(cid: int, c: dict, doc: dict, pr: dict) -> None:
 
 
 ROW_FIELDS = ("date", "text", "md", "d", "amount", "partner_id", "center_id", "project_id", "vat_code", "vat_part", "vat_period", "vat_country", "vat_rate", "vat_base",
-              "pp", "op", "dppo_note", "dppo_row", "ref", "ref_d", "vehicle_id", "currency", "fc_amount", "fx_rate")
+              "pp", "op", "dppo_note", "dppo_row", "ref", "ref_d", "vehicle_id", "currency", "fc_amount", "fx_rate", "clears_id")
 
 
 @app.put(P + "/c/{cid}/documents/{did}/entries", tags=["doklady"])
@@ -2784,11 +2870,52 @@ def document_post(cid: int, did: int, data: dict = Body(default={}), c: dict = D
             return _doc(cid, did)
         when = (doc.get("posted_at") or "")[:16]
         raise HTTPException(409, f"Doklad {doc.get('number') or did} už zaúčtoval(a) {doc.get('posted_by') or 'niekto iný'} ({when} UTC) - nič sa nezmenilo")
-    ask = None if data.get("force") else "\n".join(x for x in (_total_question(doc, db.q("SELECT * FROM entries WHERE doc_id=?", (did,))), _prior_question(cid, doc), _car_question(cid, doc)) if x)
+    lines = bankrows.applies(doc)
+    ask = None if data.get("force") else "\n".join(x for x in (bankrows.question(cid, doc) if lines else _unclear_question(cid, doc), _total_question(doc, db.q("SELECT * FROM entries WHERE doc_id=?", (did,))), _prior_question(cid, doc), _car_question(cid, doc)) if x)
     if ask:
         return {"needs_confirm": ask}
+    if lines:
+        bankrows.release(cid, doc, a.name)
     ledger.post_document(cid, did, None, "posted", a.name)
     return _doc(cid, did)
+
+
+@app.post(P + "/c/{cid}/documents/{did}/rows/approve", tags=["doklady"])
+def statement_rows_approve(cid: int, did: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(full)):
+    """Schválenie riadkov výpisu v návrhu: ids = riadky, mode = group (skupina), pairs (označené páry) alebo one (jeden riadok); off=true schválenie zruší.
+    Skupina s účtom, ktorý firma ešte nepoužila, sa neschváli, kým ho účtovník nepotvrdí (rows/confirm-account). Po poslednom riadku sa výpis zaúčtuje."""
+    ids, mode = data.get("ids"), str(data.get("mode") or "one")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids) or mode not in ("group", "pairs", "one"):
+        raise HTTPException(400, "ids je zoznam riadkov výpisu, mode je group, pairs alebo one")
+    if not data.get("force") and not data.get("off") and mode != "group":
+        ask = ledger.paid_twice(cid, db.q(f"SELECT * FROM entries WHERE doc_id=? AND id IN ({','.join('?' * len(ids))})", (did, *ids)), did, whole_doc=True)
+        if ask:
+            return {"needs_confirm": ask}
+    r = bankrows.approve(cid, did, ids, a.name, mode, bool(data.get("off")))
+    db.commit()
+    return {**_doc(cid, did), **r}
+
+
+@app.post(P + "/c/{cid}/documents/{did}/rows/confirm-account", tags=["doklady"])
+def statement_account_confirm(cid: int, did: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(full)):
+    """Účtovník potvrdí účet, ktorý sa vo firme použije prvýkrát; skupina s ním sa potom dá schváliť."""
+    d = _doc(cid, did)
+    acct = ledger.plain(str(data.get("account") or ""))
+    if not d.get("groups") or acct not in {g["account"] for g in d["groups"]["groups"]}:
+        raise HTTPException(400, "Účet nie je v žiadnej skupine tohto výpisu")
+    bankrows.confirm_account(cid, acct, a.name)
+    db.commit()
+    return _doc(cid, did)
+
+
+def _unclear_question(cid: int, d: dict) -> str | None:
+    """Doklad s riadkami bez účtu: pred zaúčtovaním povie, koľko ich ostane nevyjasnených a v akej sume."""
+    rows = unclear.rows(cid, "e.doc_id=?", (d["id"],))
+    if not rows:
+        return None
+    out, inn = [r for r in rows if r["out"]], [r for r in rows if not r["out"]]
+    part = lambda rs, a: f"{len(rs)} v sume {cars._money(ledger.r2(sum(r['amount'] for r in rs)))} na {a}" if rs else ""
+    return f"Doklad {d['number']}: nevyjasnené platby ostanú na overenie - {' a '.join(x for x in (part(out, ledger.UNCLEAR_OUT), part(inn, ledger.UNCLEAR_IN)) if x)}. Zaúčtovať?"
 
 
 def _prior(cid: int, d: dict) -> dict | None:
@@ -2999,7 +3126,7 @@ def document_unsettle(cid: int, did: int, c: dict = Depends(company), a: Actor =
 
 @app.post(P + "/c/{cid}/documents-bulk/post", tags=["doklady"])
 def documents_post_bulk(cid: int, data: dict = Body(default={}), c: dict = Depends(company), a: Actor = Depends(full)):
-    """Hromadné schválenie návrhov: zoznam ids, alebo všetky do date_to, alebo všetky s all=true. Doklady s riadkom na 395 sa preskočia.
+    """Hromadné schválenie návrhov: zoznam ids, alebo všetky do date_to, alebo všetky s all=true. Nevyjasnené riadky výpisov sa zaúčtujú na 378.999 a 379.999 a čakajú na vyjasnenie.
     Prázdny alebo chýbajúci zoznam bez date_to a all neschváli nič."""
     if "ids" not in data and not data.get("date_to") and not data.get("all"):
         raise HTTPException(400, "Nie je vybraný žiadny doklad na schválenie")
@@ -3022,6 +3149,7 @@ def document_unpost(cid: int, did: int, c: dict = Depends(company), a: Actor = D
     _trip_guard(did)
     _system_doc(db.one("SELECT source FROM documents WHERE id=? AND company_id=?", (did, cid)))
     _sent_guard(cid, did)
+    unclear.guard_unpost(cid, did)
     ledger.post_document(cid, did, None, "draft", a.name)
     db.audit(a.name, cid, "unpost", "document", did)
     db.commit()
@@ -3164,9 +3292,15 @@ def _inbox(cid: int, data: bytes, filename: str, kind: str, c: dict, a: Actor):
 
 
 def _inbox_archive(cid: int, data: bytes, filename: str, kind: str, c: dict, a: Actor) -> dict:
-    """Archív (zip, rar, 7z): každý súbor ide tou istou cestou ako samostatne nahratý. Súbor, ktorý sa nedá prijať, ostatné nezastaví."""
+    """Archív (zip, rar, 7z): každý súbor ide tou istou cestou ako samostatne nahratý. Súbor, ktorý sa nedá prijať, ostatné nezastaví.
+    Limity na jeden súbor a na firmu platia aj pre rozbalený obsah, nielen pre archív."""
     out = {"archive": filename, "documents": [], "skipped": []}
-    for name, blob in reader.unpack(data, filename):
+    files = reader.unpack(data, filename)
+    _quota(cid, c, 0, sum(len(b) for _, b in files))
+    for name, blob in files:
+        if len(blob) > UPLOAD_MB * 2 ** 20:
+            out["skipped"].append({"name": name, "reason": _too_big(len(blob))})
+            continue
         if reader.sniff(blob, name) in ("zip", "rar", "7z"):
             out["skipped"].append({"name": name, "reason": "archív v archíve sa nerozbaľuje"})
             continue
@@ -3196,6 +3330,8 @@ def _inbox_bytes(cid: int, data: bytes, filename: str, kind: str, c: dict, a: Ac
         if nested:
             raise HTTPException(400, "Archív v archíve sa nerozbaľuje")
         return _inbox_archive(cid, data, filename, kind, c, a)
+    if what == "xml":
+        limits.xml(data)                # skôr, než ho ktorýkoľvek rozbor načíta celý do pamäte
     head = data[:3000]
     if b"camt.053" in head or b"BkToCstmrStmt" in head:
         return bank.import_statement(cid, data, filename, a.name, a.role == "full", store=lambda: _store_file(cid, data, filename))
@@ -4234,7 +4370,41 @@ def year_reopen(cid: int, year: int | None = None, c: dict = Depends(company), a
 
 @app.get(P + "/c/{cid}/reports/open-items", tags=["výkazy"])
 def open_items(cid: int, date_to: str | None = None, c: dict = Depends(company)):
-    return ledger.open_items(cid, date_to, with_advances=True)
+    return ledger.mark_ibans(cid, ledger.open_items(cid, date_to, with_advances=True))
+
+
+@app.get(P + "/c/{cid}/unclear", tags=["denník"])
+def unclear_list(cid: int, c: dict = Depends(company), a: Actor = Depends(actor)):
+    """Nevyjasnené riadky z výpisov (378.999 peniaze odišli, 379.999 peniaze prišli), zaúčtované aj v návrhoch: koľko z nich ostáva, návrh
+    vyjasnenia, ktorý pripravil program, a položky saldokonta, ktoré mohli uhradiť. items = všetky položky na výber."""
+    got = unclear.rows(cid)
+    its = unclear.items(cid) if got else []
+    index = unclear.Index(its)
+    out = [{**{k: r[k] for k in ("id", "doc_id", "doc_number", "doc_kind", "date", "amount", "left", "out", "text", "partner", "ref", "bank_vs", "bank_kind", "status", "cleared_by", "proposal", "ver")},
+            "candidates": unclear.candidates(r, index) if r["status"] == "posted" else []} for r in got]
+    return {"rows": out, "out": ledger.r2(sum(r["left"] for r in out if r["out"])), "in": ledger.r2(sum(r["left"] for r in out if not r["out"])), "items": its}
+
+
+@app.post(P + "/c/{cid}/unclear/clear", tags=["denník"])
+def unclear_clear(cid: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(actor)):
+    """Vyjasniť: jeden interný doklad k jednému alebo viacerým zaúčtovaným riadkom. rows: [{id, account, partner_id, ref, nontax}], date =
+    dátum účtovného prípadu (bez neho deň riadka, ak je obdobie otvorené). Účtovník doklad rovno zaúčtuje, rola s návrhmi vytvorí návrh."""
+    if a.role not in ("full", "draft"):
+        raise HTTPException(403, "Platby z výpisov vyjasňuje účtovník")
+    picks = data.get("rows")
+    if not isinstance(picks, list) or len(picks) > 500 or not all(isinstance(p, dict) for p in picks):
+        raise HTTPException(400, "rows je zoznam riadkov na vyjasnenie")
+    if data.get("date"):
+        _check_year(c, data, "date")
+    if not data.get("force"):
+        by = {r["id"]: r for r in unclear.rows(cid)}
+        ask = ledger.paid_twice(cid, [{**({"md": p.get("account"), "d": "221"} if by[p["id"]]["out"] else {"md": "221", "d": p.get("account")}), "ref": p.get("ref"), "partner_id": p.get("partner_id"),
+                                       "amount": by[p["id"]]["left"]} for p in picks if p.get("id") in by and p.get("partner_id")])
+        if ask:
+            return {"needs_confirm": ask}
+    did = unclear.clear(cid, picks, a.name, a.role == "full", data.get("date"))
+    db.commit()
+    return _doc(cid, did)
 
 
 @app.get(P + "/c/{cid}/reports/ageing", tags=["výkazy"])
@@ -4639,7 +4809,7 @@ def export_saldo(cid: int, side: str = "R", date_to: str | None = None, partner_
                  c: dict = Depends(company)):
     """Saldokonto pre klienta: side=R pohľadávky (odberatelia), side=P záväzky (dodávatelia)."""
     as_of = date_to or dt.date.today().isoformat()
-    items = [i for i in ledger.open_items(cid, date_to) if i["side"] == side and (not partner_id or i["partner_id"] == partner_id)]
+    items = [i for i in ledger.open_items(cid, date_to) if i["side"] == side and (not partner_id or i["partner_id"] == partner_id) and not i.get("unclear") and not i.get("gateway")]
     name = f"saldo_{'odberatelia' if side == 'R' else 'dodavatelia'}_{as_of}.xlsx"
     return Response(exports.saldo_xlsx(c, items, side, as_of),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -4690,7 +4860,7 @@ def _sepa_items(cid: int, c: dict, data: dict) -> list[dict]:
     pay = []
     for o in ledger.open_items(cid, with_advances=True):
         key = (o["account"], o["partner_id"], o["ref"])
-        if o["side"] == "P" and key in want and o["balance"] < 0:
+        if o["side"] == "P" and key in want and o["balance"] < 0 and not ledger.no_party(o["account"]):       # nevyjasnený príjem sa príkazom nevracia
             iban = want[key] or o["pay_iban"]          # zvolený účet musí byť účet partnera alebo účet z faktúry
             if want[key] and want[key] not in (*o["ibans"], o["pay_iban"]):
                 raise HTTPException(400, f"Účet {want[key]} nepatrí partnerovi {o['partner']} ani nie je na faktúre - pridaj ho partnerovi v adresári")
@@ -4711,10 +4881,14 @@ def export_sepa(cid: int, data: dict = Body(...), c: dict = Depends(company), a:
     """Hromadný prevodný príkaz (pain.001.001.09) na úhradu vybraných záväzkov.
     items: [{account, partner_id, ref, iban}] zo saldokonta; suma sa berie z aktuálneho zostatku. iban položky = účet príjemcu
     (bez neho účet z faktúry, inak hlavný účet partnera). from_iban = účet firmy, z ktorého sa platí (bez neho IBAN firmy).
+    new_ok = potvrdená platba na účty, ktoré nikto neoveril (iban_state = new); bez toho sa príkaz odmietne.
     K príkazu sa do histórie zapíše, voči zoznamu účtov Finančnej správy z ktorého dňa boli účty príjemcov overené a ktoré v ňom neboli."""
     pay = _sepa_items(cid, c, data)
+    unchecked = [{"partner": p["name"], "iban": p["iban"]} for p, s in zip(pay, ledger.iban_states(cid, [(p["partner_id"], p["iban"]) for p in pay])) if s["state"] == "new"]
+    if unchecked and data.get("new_ok") is not True:
+        raise HTTPException(400, clientview.NEW_ACCOUNT + ", ".join(f"{x['partner']} {x['iban']}" for x in unchecked))
     xml, skipped = exports.sepa(_payer(cid, c, data.get("from_iban")), pay, data.get("date") or dt.date.today().isoformat(), "zavazky")
-    db.audit(a.name, cid, "export", "sepa", None, {"count": len(pay) - len(skipped), "skipped": skipped, "fs_iban": _fs_checks(cid, c, pay)})
+    db.audit(a.name, cid, "export", "sepa", None, {"count": len(pay) - len(skipped), "skipped": skipped, "new_accounts": unchecked, "fs_iban": _fs_checks(cid, c, pay)})
     db.commit()
     return Response(xml, media_type="application/xml",
                     headers={"Content-Disposition": 'attachment; filename="prikaz_na_uhradu.xml"',
@@ -4732,7 +4906,8 @@ def import_ekasa(cid: int, body: bytes = Depends(_raw), revenue_account: str = "
 
 @app.post(P + "/c/{cid}/documents/{did}/ekasa-card", tags=["doklady"])
 def ekasa_card(cid: int, did: int, data: dict = Body(...), c: dict = Depends(company), a: Actor = Depends(actor)):
-    """Platby kartou za mesiac podľa pokladníc ({kód pokladnice: suma}) - preúčtujú sa z pokladnice na 315."""
+    """Platby kartou za mesiac podľa pokladníc ({kód pokladnice: suma}) - preúčtujú sa z pokladnice na účet terminálu
+    (_account z tabuľky poskytovateľov; bez neho jediný terminál firmy, inak 315.199)."""
     _unposted_only(a, cid, doc_id=did)
     imports.set_ekasa_card(c, did, data, a.name)
     return _doc(cid, did)
@@ -4773,7 +4948,7 @@ def opening_prior_clear(cid: int, year: int | None = None, c: dict = Depends(com
 @app.get(P + "/c/{cid}/checks/{period}", tags=["výkazy"])
 def period_checks(cid: int, period: str, c: dict = Depends(company)):
     """Kontrola obdobia pred uzavretím (2026-11 alebo 2026-Q4): nezaúčtované doklady, dvojité faktúry a pohyby peňazí, stavy výpisov,
-    záporná pokladnica, zostatky 395 a 261, nezvyčajné súvzťažnosti, saldokonto bez partnera alebo VS, tržby proti evidencii DPH
+    záporná pokladnica, nevyjasnené riadky výpisov, zostatky 395 a 261, nezvyčajné súvzťažnosti, saldokonto bez partnera alebo VS, tržby proti evidencii DPH
     a účet 343 proti výsledku priznania. Každá kontrola má úroveň err, warn alebo ok a položky s odkazom na doklad."""
     if not re.fullmatch(r"\d{4}-(\d{2}|Q[1-4])", period):
         raise HTTPException(400, "Obdobie zadaj ako RRRR-MM alebo RRRR-Q1 až Q4")

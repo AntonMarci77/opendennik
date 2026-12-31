@@ -18,7 +18,7 @@ import time
 import urllib.request
 
 from . import db, ledger
-from .ledger import PAYABLE, RECEIVABLE, SALDO_ACCOUNTS, r2, synth
+from .ledger import PAYABLE, RECEIVABLE, SALDO_ACCOUNTS, gateways, no_party, r2, synth
 
 ECB = "https://data-api.ecb.europa.eu/service/data/EXR/D.{cur}.EUR.SP00.A?startPeriod={a}&endPeriod={b}&format=csvdata"
 ECB_90D = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
@@ -138,7 +138,7 @@ def settle(company_id: int, entry_id: int, actor: str = "user") -> int | None:
     for side, sign in (("md", 1), ("d", -1)):
         acct = e[side]
         ref = e["ref_d"] if side == "d" and e["ref_d"] else e["ref"]
-        if synth(acct) not in SALDO_ACCOUNTS or not ref:
+        if synth(acct) not in SALDO_ACCOUNTS or not ref or no_party(acct, gateways(company_id)):       # nevyjasnený riadok nesie eurá banky, rozdiel vznikne až na faktúre
             continue
         receivable = synth(acct) in RECEIVABLE
         if (sign == -1) != receivable:                      # úhrada znižuje pohľadávku na strane D, záväzok na strane MD
@@ -170,11 +170,16 @@ def open_positions(company_id: int, date_to: str) -> list[dict]:
     pos: dict[tuple, dict] = {}
     rows = db.q("""SELECT e.*, p.name AS partner, d.kind AS doc_kind FROM entries e LEFT JOIN partners p ON p.id=e.partner_id LEFT JOIN documents d ON d.id=e.doc_id
                    WHERE e.company_id=? AND e.status='posted' AND e.date<=? AND e.currency IS NOT NULL AND e.currency<>'EUR'""", (company_id, date_to))
+    gw = gateways(company_id)
     for r in rows:
         for side, sign in (("md", 1), ("d", -1)):
             acct = r[side]
             ref = r["ref_d"] if side == "d" and r["ref_d"] else r["ref"]
-            if synth(acct) not in SALDO_ACCOUNTS or not ref:
+            if acct in gw:              # zostatok pri bráne v cudzej mene: precení sa celý účet
+                g = pos.setdefault((acct, None, None, r["currency"]), {"account": acct, "ref": None, "currency": r["currency"], "partner": gw[acct]["name"], "partner_id": None, "side": "R", "eur": 0.0, "fc": 0.0})
+                g["eur"], g["fc"] = r2(g["eur"] + sign * r["amount"]), r2(g["fc"] + sign * (r["fc_amount"] or 0))
+                continue
+            if synth(acct) not in SALDO_ACCOUNTS or not ref or no_party(acct):       # 378.999 a 379.999 sa nepreceňujú: ku koncu roka musia byť prázdne
                 continue
             p = pos.setdefault((acct, r["partner_id"], ref, r["currency"]), {"account": acct, "ref": ref, "currency": r["currency"], "partner": r["partner"], "partner_id": r["partner_id"],
                                                              "side": "R" if synth(acct) in RECEIVABLE else "P", "eur": 0.0, "fc": 0.0})
@@ -218,7 +223,7 @@ def open_positions(company_id: int, date_to: str) -> list[dict]:
         except ValueError as err:
             p["rate"], p["rate_date"], p["new_eur"], p["diff"], p["error"] = None, None, None, None, str(err)
         out.append(p)
-    return sorted(out, key=lambda x: (x["account"], x["ref"]))
+    return sorted(out, key=lambda x: (x["account"], x["ref"] or ""))
 
 
 def revalue(company_id: int, date: str, actor: str = "user") -> dict:

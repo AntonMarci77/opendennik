@@ -1,9 +1,29 @@
 # /etc/caddy/Caddyfile - v prvom riadku bloku zmen adresu. Certifikat si Caddy vybavi a obnovuje sam (Let's Encrypt),
 # staci, aby adresa v DNS ukazovala na tento server a porty 80 a 443 boli otvorene.
+{
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 10m
+		}
+	}
+}
 ucto.example.com {
 	encode zstd gzip
+	# prihlasovacie cesty najviac 64 kB; bez relacie alebo kluca API odpovie uz Caddy
+	@anon path /api/v1/login* /api/v1/password/* /api/v1/logout
+	request_body @anon {
+		max_size 64KB
+	}
+	@nosession {
+		not path / /static/* /favicon.ico /docs /openapi.json /api/v1/login* /api/v1/password/* /api/v1/logout /api/v1/health /api/v1/me /api/v1/version /api/v1/terms/file
+		not header Cookie *dennik_session=*
+		not header X-Api-Key *
+	}
+	header @nosession Content-Type "application/json; charset=utf-8"
+	respond @nosession `{"detail":"Prihlás sa"}` 401
 	request_body {
-		max_size 100MB
+		max_size 30MB
 	}
 	reverse_proxy 127.0.0.1:8765
 }

@@ -67,7 +67,8 @@ def test_schedules_and_bank():
     bv = C.get(U + f"/documents/{docs[0]['id']}").json()
     assert bv["entries"] and all(e["status"] == "draft" for e in bv["entries"])
     assert abs(-tb["461"]["ks"] - remaining) > 1
-    C.post(U + f"/documents/{bv['id']}/post")
+    assert "nevyjasnené platby" in C.post(U + f"/documents/{bv['id']}/post").json()["needs_confirm"]
+    assert C.post(U + f"/documents/{bv['id']}/post", json={"force": True}).json()["status"] == "posted"
     tb = {r["account"]: r for r in C.get(U + "/reports/trial-balance").json()["rows"]}
     assert abs(-tb["461"]["ks"] - remaining) < 0.01        # 461 = nesplatená istina podľa kalendára
     open_ = C.get(U + "/reports/open-items").json()
@@ -149,13 +150,11 @@ def test_ekasa_import_kv_d1_and_bulk_post():
     r = C.post(U + "/inbox?filename=report_sumarnych_obratov.xlsx", content=_ekasa_xlsx()).json()
     assert r["kind"] == "EK" and r["status"] == "proposed" and r["total"] == 1500
     amounts = sorted(e["amount"] for e in r["entries"])
-    assert amounts == [10, 80, 95, 115, 200, 500, 500]          # 80 = obrat mimo základov dane -> 395
-    assert any(e["d"] == "395" for e in r["entries"]) and "395" in r["ai_note"]
+    assert amounts == [10, 80, 95, 115, 200, 500, 500]          # 80 = obrat mimo základov dane -> 379.999
+    e80 = next(e for e in r["entries"] if e["amount"] == 80)
+    assert e80["d"] == "379.999" and e80["ref"].startswith(r["number"] + "/") and e80["unclear"] and "379.999" in r["ai_note"]
     assert C.post(U + "/inbox?filename=report_sumarnych_obratov.xlsx", content=_ekasa_xlsx()).status_code == 400   # duplicita
-    res = C.post(U + "/documents-bulk/post", json={"ids": [r["id"]]}).json()
-    assert not res["posted"] and "395" in res["skipped"][0]["reason"]
-    e395 = next(e for e in r["entries"] if e["d"] == "395")
-    C.patch(U + f"/entries/{e395['id']}", json={"d": "324"})    # napr. prijaté zálohy za obaly
+    C.patch(U + f"/entries/{e80['id']}", json={"d": "324"})    # napr. prijaté zálohy za obaly
     res = C.post(U + "/documents-bulk/post", json={"ids": [r["id"]]}).json()
     assert len(res["posted"]) == 1
     v = C.get(U + "/vat/2026-12").json()
@@ -166,10 +165,11 @@ def test_ekasa_import_kv_d1_and_bulk_post():
     assert rows["r01"] >= 500 and rows["r01a"] >= 200
 
 
-def test_close_month_posts_schedules_and_skips_unmatched():
+def test_close_month_posts_schedules_and_unclear_rows():
     r = C.post(U + "/close-month?period=2026-12").json()
     assert r["schedule_documents"] >= 3          # úver, lízing a poistenie za december
-    assert any("395" in s["reason"] for s in r["skipped"])       # novembrový výpis s nespárovanou platbou ostáva návrhom
+    wait = [x for x in C.get(U + "/unclear").json()["rows"] if x["doc_kind"] == "BV"]      # novembrový výpis: riadky bez dokladu sú zaúčtované a čakajú na vyjasnenie
+    assert wait and all(x["status"] == "posted" and x["ref"].startswith(x["doc_number"] + "/") for x in wait), (wait, r["skipped"])
 
 
 def test_saldo_split_sepa_and_xlsx():
@@ -312,10 +312,10 @@ def test_ekasa_detail_registers_invoice_pairing_and_card():
     assert any(x["md"] == "261" and x["amount"] == 60 for x in e) and any(x["d"] == "261" and x["amount"] == 50 for x in e)
     assert "platby kartou" in d2["ai_note"]
     d3 = C.post(U + f"/documents/{d['id']}/ekasa-card", json={"88820999999990001": 12.30}).json()
-    card = next(x for x in d3["entries"] if x["md"] == "315")
+    card = next(x for x in d3["entries"] if x["md"] == "315.199")
     assert card["d"] == "211.001" and card["amount"] == 12.30 and "platby kartou" not in d3["ai_note"]
     d4 = C.post(U + f"/documents/{d['id']}/ekasa-card", json={"88820999999990001": 12.30, "_from": "261"}).json()
-    assert next(x for x in d4["entries"] if x["md"] == "315")["d"] == "261"
+    assert next(x for x in d4["entries"] if x["md"] == "315.199")["d"] == "261"
     assert C.post(U + f"/documents/{d['id']}/post").status_code == 200
     assert not [o for o in C.get(U + "/reports/open-items").json() if o["ref"] == "270100001"]      # faktúra je uhradená
     k = C.get(U + "/vat/2027-01").json()["kv"]["d1_total"]
@@ -1874,7 +1874,8 @@ def test_foreign_currency_bank_account_statement_and_revaluation():
     assert r.status_code == 400 and "mene" in r.json()["detail"]                # mena výpisu nesedí s menou účtu
     r = C.post(V + "/inbox?filename=usd.xml", content=stmt(usd, "USD", 1)).json()
     assert r["stats"]["paired"] == 1 and r["stats"]["rule"] == 1 and r["bank"]["ok"] and r["bank"]["currency"] == "USD" and r["bank"]["ledger_after"] == 800
-    d = C.post(V + f"/documents/{r['doc_id']}/post").json()
+    assert "ešte nepoužila: 568" in C.post(V + f"/documents/{r['doc_id']}/post").json()["needs_confirm"]        # prvý poplatok vo firme: účet sa potvrdí
+    d = C.post(V + f"/documents/{r['doc_id']}/post", json={"force": True}).json()
     rows = sorted((e["md"], e["d"], e["amount"], e["fc_amount"]) for e in d["entries"])
     # úhrada 1 000 USD kurzom 1,0 = 1 000 EUR proti pohľadávke 800 EUR: kurzový zisk 200; poplatok 200 USD kurzom 2,0 = 100 EUR
     assert rows == [("221.1", "311", 1000.0, 1000.0), ("311", "663", 200.0, None), ("568", "221.1", 100.0, 200.0)]
@@ -2091,7 +2092,7 @@ def test_payroll_from_mrp_export_and_tax_payment_account():
       <Acct><Id><IBAN>SK3112000000198742637541</IBAN></Id></Acct>{ntry("320.00", ib("zavisla"))}{ntry("50.00", ib("dph"))}</Stmt></BkToCstmrStmt></Document>"""
     s = C.post(V + "/inbox?filename=vypis.xml", content=camt.encode()).json()
     got = {e["amount"]: e["md"] for e in C.get(V + f"/documents/{s['doc_id']}").json()["entries"]}
-    assert got == {320: "342", 50: "395"}
+    assert got == {320: "342", 50: "378.999"}
 
 
 def test_backup_restore_and_company_export():
@@ -6207,7 +6208,8 @@ def test_supplier_accounts_are_checked_against_the_list_notified_to_the_financia
         assert C.post(f"/api/v1/c/{non}/export/sepa-check", json={"items": []}).json()["loaded"] is None
         # nočná úloha je zapísaná; výpis: daň z finančných transakcií na 538
         assert "fs_iban" in jobs.REG and jobs.REG["fs_iban"]["whole"]
-        hit = lambda text: next((r for r in bankmod.RULES if _re.search(r[0], text.lower())), [None, None])[1]
+        from app import bankrows
+        hit = lambda text: (bankrows.recognise({"amount": -1.0, "text": text}, [], set()) or {}).get("account") or next((r for r in bankmod.RULES if _re.search(r[0], text.lower())), [None, None])[1]
         assert hit("Daň z finančných transakcií 11/2026") == "538" and hit("DFT 11/2026") == "538" and hit("Poplatok za vedenie účtu") == "568"
     finally:
         if fsiban.PATH.exists():
@@ -6376,7 +6378,8 @@ def test_statement_pairing_knows_who_paid_and_whose_debt_was_paid():
         row = d["entries"][0]
         assert r["stats"] == {"paired": 0, "schedule": 0, "rule": 1, "unmatched": 0} and d["status"] == "proposed" and (row["d"], row["partner_id"], row["ref"], row["status"]) == ("311", A, a1["vs"], "draft")
         assert d["meta"]["bank_notes"] == [f"11.11.2026 100,00 VS {a1['vs']}: platí iný subjekt: Beta platiteľ, s. r. o. - over"] and "learn_ibans" not in d["meta"]
-        assert is_open(a1["vs"]) and C.post(V + f"/documents/{d['id']}/post").json()["status"] == "posted" and not is_open(a1["vs"]) and ibans(A) == []
+        ok = lambda d: C.post(V + f"/documents/{d['id']}/rows/approve", json={"ids": d["groups"]["pairs"], "mode": "pairs"}).json()          # účtovník pár potvrdí, výpis sa zaúčtuje sám
+        assert is_open(a1["vs"]) and ok(d)["status"] == "posted" and not is_open(a1["vs"]) and ibans(A) == []
         # 4. B platí bez VS a má práve jednu položku s tou sumou: len návrh; poznámka povie, že tú istú sumu má otvorenú aj A
         b1, a2 = fv(B, 250), fv(A, 250)
         r, d = stmt((250, None, "BETA GROUP HOLDING", ib_b))
@@ -6386,10 +6389,10 @@ def test_statement_pairing_knows_who_paid_and_whose_debt_was_paid():
         assert C.delete(V + f"/documents/{d['id']}").status_code == 200
         r, d = stmt((250, "999999", "BETA GROUP HOLDING", ib_b))            # VS, ktorý nesedí na nič
         assert d["entries"][0]["partner_id"] == B and "VS nesedí na žiadnu položku - over" in d["meta"]["bank_notes"][0] and d["status"] == "proposed"
-        assert C.post(V + f"/documents/{d['id']}/post").json()["status"] == "posted" and not is_open(b1["vs"]) and is_open(a2["vs"])
+        assert ok(d)["status"] == "posted" and not is_open(b1["vs"]) and is_open(a2["vs"])
         # účet neznámeho partnera bez položky s tou sumou ostáva nespárovaný ako doteraz
         r, d = stmt((77, None, "Niekto cudzí", ib_x))
-        assert r["stats"]["unmatched"] == 1 and d["entries"][0]["d"] == "395" and "bank_notes" not in d["meta"]
+        assert r["stats"]["unmatched"] == 1 and d["entries"][0]["d"] == "379.999" and "bank_notes" not in d["meta"]
         assert C.delete(V + f"/documents/{d['id']}").status_code == 200
         # 3. učenie: A zaplatí zo svojho, dosiaľ neznámeho účtu so správnym VS a volá sa ako partner -> po zaúčtovaní výpisu je účet pri A
         r, d = stmt((250, a2["vs"], "ALFA ODBERATEL s.r.o.", ib_a))
@@ -6401,7 +6404,7 @@ def test_statement_pairing_knows_who_paid_and_whose_debt_was_paid():
         db.run("UPDATE partners SET iban=NULL WHERE id=?", (B,)); db.commit()
         r, d = stmt((310, b2["vs"], "Beta platiteľ s.r.o.", ib_b), (5, None, "Neznámy", ib_x))
         assert d["status"] == "proposed" and d["meta"]["learn_ibans"][0]["iban"] == ib_b and ibans(B) == []
-        assert C.post(V + f"/documents/{d['id']}/post").json()["status"] == "posted" and ibans(B) == [ib_b]
+        assert C.post(V + f"/documents/{d['id']}/post", json={"force": True}).json()["status"] == "posted" and ibans(B) == [ib_b]
         # platobná brána: z jedného účtu platia v jednom výpise dvaja partneri (mená sedia) -> nenaučí sa nič; cudzie meno platiteľa tiež nič
         a3, a4 = fv(A, 40), fv(A, 45)
         r, d = stmt((40, a3["vs"], "Alfa odberateľ, s. r. o.", ib_g), (320, b3["vs"], "Beta platiteľ, s. r. o.", ib_g), (45, a4["vs"], "PayGate Europe", ib_x))
@@ -6428,7 +6431,7 @@ def test_statement_pairing_knows_who_paid_and_whose_debt_was_paid():
         # to isté IČ DPH u dvoch partnerov firmy: zoznam nikoho neurčí
         mk("Gama dvojník, a. s.", ic_dph="SK 2020888003")
         r, d = stmt((520, None, "G. P.", ib_c))
-        assert d["entries"][0]["d"] == "395" and d["entries"][0]["partner_id"] is None and r["stats"]["unmatched"] == 1
+        assert d["entries"][0]["d"] == "379.999" and d["entries"][0]["partner_id"] is None and r["stats"]["unmatched"] == 1
     finally:
         if fsiban.PATH.exists():
             fsiban.PATH.unlink()
@@ -6978,7 +6981,7 @@ def test_bank_rules_for_non_payer():
     ent = lambda d, a, nm, t: f'<Ntry><Amt Ccy="EUR">{a}</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>{d}</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>{nm}</Nm></Cdtr></RltdPties><RmtInf><Ustrd>{t}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>'
     body = ent("2026-03-30", 100, "Daňový úrad", "dan z prijmov 2025") + ent("2026-04-30", 50, "Daňový úrad", "platba") + ent("2026-05-30", 7.5, "Vzorová banka", "poplatky")
     camt = lambda n: ('<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>' + n + '</Id><Acct><Id><IBAN>SK2111000000002900009999</IBAN></Id></Acct>' + body + "</Stmt></BkToCstmrStmt></Document>").encode()
-    for payer, want in ((0, ["341", "395", "568"]), (1, ["341", "343", "568"])):
+    for payer, want in ((0, ["341", "378.999", "568"]), (1, ["341", "343", "568"])):
         cid = C.post("/api/v1/companies", json={"name": f"Pravidlá banky {payer} s. r. o.", "vat_payer": payer, "year": 2026, "iban": "SK2111000000002900009999"}).json()["id"]; V = f"/api/v1/c/{cid}"
         assert C.post(V + "/inbox?filename=vypis.xml", content=camt(f"R{payer}")).status_code == 200
         d = C.get(V + "/documents?all=1").json()[0]
@@ -7137,7 +7140,7 @@ def test_billing_kros_doklado_and_odd_answers(monkeypatch):
 
 
 def test_document_workspace_rows_view_and_proposal_again(tmp_path):
-    """Doklad cez celé okno (27. 12. 2026): riadky návrhu sa mažú, vracajú a pridávajú pri doklade, návrh znova povie, čo zmenil a nezahodí upozornenia,
+    """Doklad cez celé okno: riadky návrhu sa mažú, vracajú a pridávajú pri doklade, návrh znova povie, čo zmenil a nezahodí upozornenia,
     XML, výpis a Word majú čitateľnú podobu, vložené PDF sa dá otvoriť, dlhé zdôvodnenie modelu sa ukladá celé."""
     import base64
     from app import ai, docview, engine, peppol, reader
@@ -7609,3 +7612,437 @@ def test_own_row_from_the_offered_sum_keeps_the_cent_and_credit_note_says_the_si
     assert "321 na strane MD a sumy riadkov sú kladné" in x["ai_note"] and "sumy sú záporné" not in x["ai_note"]
     C.patch(V + f"/entries/{x['entries'][0]['id']}", json={"md": "501", "d": "518", "force": True})
     assert "-10,23" in C.post(V + f"/documents/{did}/post", json={}).json()["needs_confirm"]
+
+
+# ------------------------------------------------------------------ nevyjasnené riadky výpisov, kódy banky a skupiny, tabuľka poskytovateľov
+OWN_IBAN = "SK2111000000002900009999"
+
+
+def _camt(rows, seq=1, iban=OWN_IBAN, ccy="EUR"):
+    """rows: (deň, suma so znamienkom, názov, text[, {vs, iban, code}]); kód banky je v BkTxCd/Prtry/Cd ako v slovenských výpisoch."""
+    out = []
+    for r in rows:
+        day, amt, name, text, o = *r[:4], (r[4] if len(r) > 4 else {})
+        side = "Dbtr" if amt > 0 else "Cdtr"
+        out.append(f'<Ntry><Amt Ccy="{ccy}">{abs(amt):.2f}</Amt><CdtDbtInd>{"CRDT" if amt > 0 else "DBIT"}</CdtDbtInd><BookgDt><Dt>{day}</Dt></BookgDt>'
+                   + (f'<BkTxCd><Prtry><Cd>{o["code"]}</Cd><Issr>SBA</Issr></Prtry></BkTxCd>' if o.get("code") else "") + "<NtryDtls><TxDtls>"
+                   + (f'<Refs><EndToEndId>/VS{o["vs"]}</EndToEndId></Refs>' if o.get("vs") else "")
+                   + (f'<RltdPties><{side}><Nm>{name}</Nm></{side}>' + (f'<{side}Acct><Id><IBAN>{o["iban"]}</IBAN></Id></{side}Acct>' if o.get("iban") else "") + "</RltdPties>" if name or o.get("iban") else "")
+                   + (f"<RmtInf><Ustrd>{text}</Ustrd></RmtInf>" if text else "") + "</TxDtls></NtryDtls></Ntry>")
+    return (f'<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>S{seq}</Id><ElctrncSeqNb>{seq}</ElctrncSeqNb>'
+            f'<Acct><Id><IBAN>{iban}</IBAN></Id></Acct>{"".join(out)}</Stmt></BkToCstmrStmt></Document>').encode()
+
+
+def _bank_firm(name, **kw):
+    cid = C.post("/api/v1/companies", json={"name": name, "vat_payer": 0, "year": 2026, "iban": OWN_IBAN, **kw}).json()["id"]
+    return cid, f"/api/v1/c/{cid}"
+
+
+def _load(V, rows, seq=1, **kw):
+    r = C.post(V + f"/inbox?filename=vypis{seq}.xml", content=_camt(rows, seq, **kw))
+    assert r.status_code == 200, r.text
+    return C.get(V + f"/documents/{r.json()['doc_id']}").json()
+
+
+def _post(V, did):
+    r = C.post(V + f"/documents/{did}/post", json={"force": True})
+    assert r.status_code == 200 and r.json()["status"] == "posted", r.text
+    return r.json()
+
+
+def _bill(V, kind, partner, ext, amount, day="2026-12-01", **kw):
+    r = C.post(V + "/documents", json={"kind": kind, "partner": partner, "ext_number": ext, "date_issue": day, "lines": [{"account": "518" if kind == "FP" else "602", "base": amount}], "post": True, **kw}).json()
+    assert r.get("status") == "posted", r
+    return r
+
+
+def test_unclear_statement_rows_keep_the_balance_sheet_and_are_counted():
+    """Hotovo keď 1: neznáma platba von aj dnu je na 378.999 a 379.999, súvaha sedí, oba riadky majú značku a vlastný symbol a sú v Moje firmy aj po zaúčtovaní."""
+    cid, V = _bank_firm("Nevyjasnená jedna s. r. o.")
+    d = _load(V, [("2026-12-10", -100, "Neznámy obchod", "nákup", {"vs": "777"}), ("2026-12-11", 250, "Niekto", "platba"), ("2026-12-12", -100, "Neznámy obchod", "nákup")])
+    rows = d["entries"]
+    assert [(e["md"], e["d"]) for e in rows] == [("378.999", "221"), ("221", "379.999"), ("378.999", "221")]
+    assert [e["ref"] for e in rows] == [f"{d['number']}/{n}" for n in (1, 2, 3)] and rows[0]["bank_vs"] == "777" and all(e["unclear"] for e in rows)
+    names = {a["number"]: a["name"] for a in C.get(V + "/accounts").json()} if isinstance(C.get(V + "/accounts").json(), list) else {}
+    assert not names or names["378.999"].startswith("Nevyjasnené výdavky")
+    firm = lambda: next(x for x in C.get("/api/v1/overview").json() if x["id"] == cid)
+    assert (firm()["bank_rows"], firm()["bank_sum"]) == (3, 450)
+    ask = C.post(V + f"/documents/{d['id']}/post").json()["needs_confirm"]
+    assert "2 v sume 200,00 na 378.999" in ask and "1 v sume 250,00 na 379.999" in ask
+    _post(V, d["id"])
+    assert (firm()["bank_rows"], firm()["bank_sum"]) == (3, 450)
+    st = C.get(V + "/reports/statements?date_to=2026-12-31").json()
+    assert abs(st["diff"]) < 0.005 and not st["unknown_accounts"], (st["diff"], st["unknown_accounts"])
+    it = [i for i in C.get(V + "/reports/open-items").json() if i.get("unclear")]
+    assert [(i["ref"], i["balance"], i["partner"].startswith("Ne") or i["partner"].startswith("Ni")) for i in it] == [(f"{d['number']}/1", 100, True), (f"{d['number']}/3", 100, True), (f"{d['number']}/2", -250, True)]
+    assert len(C.get(V + "/journal?status=unclear").json()) == 3
+    ck = {c["code"]: c for c in C.get(V + "/checks/2026-12").json()["checks"]}
+    assert ck["unclear"]["level"] == "warn" and ck["unclear"]["count"] == 3 and ck["open_items"]["level"] == "ok"
+    ye = {c["code"]: c for c in C.get(V + "/year-close/checks").json()["checks"]}
+    assert ye["acct_378.999"]["level"] == ye["acct_379.999"]["level"] == "err" and C.post(V + "/year-close", json={"confirm": True}).status_code == 400
+    # 379.999 nie je v príkaze SEPA, v pásmach splatnosti, v exporte saldokonta pre klienta ani na jeho obrazovkách
+    x = next(i for i in it if i["account"] == "379.999")
+    assert "250.00" not in C.post(V + "/export/sepa.xml", json={"items": [{"account": "379.999", "partner_id": None, "ref": x["ref"]}]}).text
+    assert not C.get(V + "/reports/ageing?side=P&date_to=2026-12-31").json()["rows"] and not C.get(V + "/reports/ageing?side=R&date_to=2026-12-31").json()["rows"]
+    pay = C.get(V + "/client/payments").json()
+    assert not pay["payables"] and not pay["receivables"]
+    import io
+    from openpyxl import load_workbook
+    cells = lambda side: " ".join(str(c.value) for r in load_workbook(io.BytesIO(C.get(V + f"/export/saldo.xlsx?side={side}&date_to=2026-12-31").content)).active.iter_rows() for c in r)
+    assert "379.999" not in cells("P") and "378.999" not in cells("R")
+
+
+def test_unclear_row_is_cleared_by_an_internal_document_and_never_rewritten():
+    """Hotovo keď 2: Vyjasniť vytvorí interný doklad s odkazom oboma smermi, riadok výpisu sa nezmení, položka sa uzavrie; to isté pre tri riadky naraz.
+    Zaúčtovaný riadok sa neprepíše ani nezmaže, výpis sa po vyjasnení nevráti do návrhu a jeden riadok sa nevyjasní dvakrát."""
+    import datetime as _dt
+    from app import db
+    cid, V = _bank_firm("Nevyjasnená dva s. r. o.")
+    d = _load(V, [("2026-11-10", -120, "Dodávateľ", "platba"), ("2026-11-11", 80, "Odberateľ", "platba"), ("2026-11-12", -15.5, "Kaviareň", "karta"), ("2026-12-02", -9, "Trafika", "karta"), ("2026-12-03", 40, "", "vklad")])
+    fp, fv = _bill(V, "FP", "Celkom iný dodávateľ", "F1001", 300, "2026-05-01"), _bill(V, "FV", "Celkom iný odberateľ", "2002", 500, "2026-05-01")
+    _post(V, d["id"])
+    E = C.get(V + f"/documents/{d['id']}").json()["entries"]
+    full = lambda: db.q("SELECT id, date, md, d, amount, text, ref, partner_id, status, ver FROM entries WHERE doc_id=? ORDER BY id", (d["id"],))
+    before = full()
+    for bad in ({"md": "501"}, {"amount": 1}, {"date": "2026-11-09"}):
+        r = C.patch(V + f"/entries/{E[0]['id']}", json=bad)
+        assert r.status_code == 400 and "Vyjasniť" in r.json()["detail"], r.text
+    assert C.delete(V + f"/entries/{E[0]['id']}").status_code == 400
+    clear = lambda rows, **k: C.post(V + "/unclear/clear", json={"rows": rows, **k})
+    assert clear([{"id": E[0]["id"], "account": "321"}]).status_code == 400 and clear([]).status_code == 400      # 321 bez položky, prázdny výber
+    r = clear([{"id": E[0]["id"], "account": "321", "partner_id": fp["partner_id"], "ref": fp["vs"]}]).json()
+    e = r["entries"][0]
+    assert r["kind"] == "ID" and r["status"] == "posted" and r["date_issue"] == _dt.date.today().isoformat() and r["date_tax"] == "2026-11-10"
+    assert (e["md"], e["d"], e["amount"], e["date"], e["ref"], e["ref_d"], e["clears_id"]) == ("321", "378.999", 120, "2026-11-10", fp["vs"], E[0]["ref"], E[0]["id"]) and not e["vat_code"]
+    assert r["meta"]["clears"][0]["number"] == d["number"] and e["pair"]["doc_number"] == fp["number"] and e["clears_doc"] == d["id"]
+    row = C.get(V + f"/documents/{d['id']}").json()["entries"][0]
+    assert row["pair"] == {"state": "cleared", "docs": [{"doc_id": r["id"], "number": r["number"]}]} and not row["unclear"] and full() == before
+    items = {(i["account"], i["ref"]): i["balance"] for i in C.get(V + "/reports/open-items").json()}
+    assert ("378.999", E[0]["ref"]) not in items and items[("321", fp["vs"])] == -180
+    assert clear([{"id": E[0]["id"], "account": "548"}]).status_code == 400                        # druhýkrát nie
+    # tri riadky naraz: úhrada vystavenej faktúry, náklad bez dokladu (nedaňový), spoločník; jeden interný doklad, každý riadok k svojmu dňu
+    r3 = clear([{"id": E[1]["id"], "account": "311", "partner_id": fv["partner_id"], "ref": fv["vs"]}, {"id": E[2]["id"], "account": "548", "nontax": True}, {"id": E[3]["id"], "account": "355"}]).json()
+    got = [(x["md"], x["d"], x["amount"], x["date"], x["pp"]) for x in r3["entries"]]
+    assert got == [("379.999", "311", 80, "2026-11-11", 0), ("548", "378.999", 15.5, "2026-11-12", 15.5), ("355", "378.999", 9, "2026-12-02", 0)] and r3["date_tax"] == "2026-12-02"
+    assert [i["ref"] for i in C.get(V + "/reports/open-items").json() if i.get("unclear")] == [E[4]["ref"]] and full() == before
+    assert {i["ref"]: i["balance"] for i in C.get(V + "/reports/open-items").json() if i["account"] == "311"} == {fv["vs"]: 420}
+    # späť: výpis sa do návrhu nevráti, kým je niečo vyjasnené; po vrátení interného dokladu je riadok znova otvorený
+    u = C.post(V + f"/documents/{d['id']}/unpost")
+    assert u.status_code == 400 and r["number"] in u.json()["detail"]
+    assert C.post(V + f"/documents/{r3['id']}/unpost").status_code == 200 and len(C.get(V + "/unclear").json()["rows"]) == 4
+    assert C.post(V + f"/documents/{r3['id']}/post").json()["status"] == "posted" and len(C.get(V + "/unclear").json()["rows"]) == 1
+    assert C.post(V + f"/documents/{r3['id']}/copy").status_code == 400
+    ck = {c["code"]: c["level"] for c in C.get(V + "/checks/2026-11").json()["checks"]}
+    assert ck["unclear"] == "ok" and ck["open_items"] == "ok"
+    log = db.q("SELECT action, actor, ts FROM audit WHERE company_id=? AND obj='document' AND obj_id=? ORDER BY id", (cid, r["id"]))
+    assert {"create", "post", "clear"} <= {x["action"] for x in log} and all(x["ts"] for x in log)
+
+
+def test_unclear_clearing_date_follows_the_lock_and_the_open_year():
+    """Dátum účtovného prípadu: deň riadka, keď je otvorený; inak prvý otvorený deň, nikdy do ďalšieho roka, kým je rok riadka otvorený; účtovník ho smie zmeniť."""
+    from app import unclear
+    cid, V = _bank_firm("Nevyjasnená dátum s. r. o.")
+    d = _load(V, [("2026-10-05", -10, "A", "x"), ("2026-10-06", -20, "B", "x"), ("2026-10-07", -30, "C", "x")])
+    E = _post(V, d["id"])["entries"]
+    clear = lambda e, **k: C.post(V + "/unclear/clear", json={"rows": [{"id": e["id"], "account": "548"}], **k})
+    assert C.patch(f"/api/v1/c/{cid}", json={"locked_until": "2026-10-31"}).status_code == 200
+    assert clear(E[0]).json()["date_tax"] == "2026-11-01"
+    assert clear(E[1], date="2026-12-15").json()["date_tax"] == "2026-12-15" and clear(E[2], date="2026-10-01").status_code == 400
+    assert C.patch(f"/api/v1/c/{cid}", json={"locked_until": "2026-12-31"}).status_code == 200
+    r = clear(E[2]); assert r.status_code == 400 and "nie je uzavretý" in r.json()["detail"]
+    assert unclear.clear_date(cid, "2027-01-05") == "2027-01-05"
+
+
+def test_invoice_after_the_statement_brings_a_ready_clearing_proposal():
+    """Hotovo keď 3: faktúra, ktorá príde po zaúčtovaní výpisu, prinesie hotový návrh interného dokladu; schválením sa položka uzavrie. Návrh zmizne, keď sa
+    faktúra vráti do návrhu. Sporné zhody program nenavrhne, zhoda len podľa sumy sa hromadne neschváli."""
+    cid, V = _bank_firm("Nevyjasnená tri s. r. o.")
+    d = _load(V, [("2026-12-10", -55.2, "Obchod Alfa Trnava", "platba kartou"), ("2026-12-11", -300, "", "faktura 20260077"), ("2026-12-12", 990, "Zákazník", "", {"vs": "880011"}),
+                  ("2026-12-13", -44, "", "karta"), ("2026-12-14", -70, "", "karta"), ("2026-12-15", -70, "", "karta")])
+    _post(V, d["id"])
+    prop = lambda: {r["ref"].split("/")[1]: r["proposal"] for r in C.get(V + "/unclear").json()["rows"]}
+    assert not any(prop().values())
+    a = _bill(V, "FP", "Alfa, s. r. o.", "A-15", 55.2, "2026-12-09")
+    p = prop(); assert p["1"] and not any(v for k, v in p.items() if k != "1")
+    pid = p["1"]["doc_id"]; doc = C.get(V + f"/documents/{pid}").json()
+    assert doc["status"] == "proposed" and doc["source"] == "clear" and doc["entries"][0]["md"] == "321" and doc["entries"][0]["ref"] == a["vs"] and a["number"] in doc["ai_note"]
+    assert C.get(V + "/unclear").json()["rows"][0]["status"] == "posted" and len(C.get(V + "/unclear").json()["rows"]) == 6      # návrh ešte nič nevyjasnil
+    C.post(V + f"/documents/{a['id']}/unpost")
+    assert not any(prop().values()) and C.get(V + f"/documents/{pid}").status_code == 404
+    C.post(V + f"/documents/{a['id']}/post"); pid = prop()["1"]["doc_id"]
+    assert C.post(V + f"/documents/{pid}/post").json()["status"] == "posted" and "1" not in prop()
+    assert not [i for i in C.get(V + "/reports/open-items").json() if i["ref"] in (a["vs"], f"{d['number']}/1")]
+    _bill(V, "FP", "Hocikto", "20260077", 300); _bill(V, "FV", "Kupujúci", "880011", 990)              # číslo v texte, VS banky
+    p = prop(); assert p["2"] and p["3"]
+    _bill(V, "FP", "Úplne iný", "Z9", 44, "2026-12-13")                                               # len suma a blízky dátum: návrh s výhradou
+    p = prop(); weak = C.get(V + f"/documents/{p['4']['doc_id']}").json()
+    assert "len sumou - over" in weak["ai_note"] and weak["ai_conf"] < 0.85
+    res = C.post(V + "/documents-bulk/post", json={"all": True}).json()
+    assert weak["number"] in [s["number"] for s in res["skipped"]] and p["2"]["number"] in res["posted"]
+    _bill(V, "FP", "Ďalší", "Z10", 70, "2026-12-14")                                                  # dve rovnaké platby: rozhodne účtovník
+    p = prop(); assert not p["5"] and not p["6"]
+    # rozhodnutie účtovníka nahradí návrh programu
+    row4 = next(r for r in C.get(V + "/unclear").json()["rows"] if r["ref"].endswith("/4"))
+    assert C.post(V + "/unclear/clear", json={"rows": [{"id": row4["id"], "account": "355"}]}).json()["status"] == "posted"
+    assert C.get(V + f"/documents/{weak['id']}").status_code == 404
+
+
+def test_unclear_money_returned_by_the_bank_and_rows_typed_in_the_journal():
+    """Vrátená platba na ďalšom výpise uzavrie pôvodný riadok (221 / 378.999, 379.999 / 221). Riadok proti účtu nevyjasnených napísaný v denníku musí
+    niesť symbol otvoreného riadka; zámena účtu na výpise vráti VS banky."""
+    cid, V = _bank_firm("Nevyjasnená späť s. r. o.")
+    a = _load(V, [("2026-12-01", -60, "Obchod", "karta"), ("2026-12-02", 35, "Omyl", "zlá platba", {"vs": "123456"})]); _post(V, a["id"])
+    b = _load(V, [("2026-12-05", 60, "Obchod", "vrátenie"), ("2026-12-06", -35, "Omyl", "vrátenie", {"vs": "555"})], 2)
+    e1, e2 = b["entries"]
+    k = e1["pair"]["candidates"][0]; assert k["account"] == "378.999" and k["clears_id"] and e1["pair"]["side"] == "d"
+    x = C.patch(V + f"/entries/{e1['id']}", json={"d": k["account"], "clears_id": k["clears_id"], "ref": k["ref"], "partner_id": None}).json()
+    assert x["clears_id"] == k["clears_id"] and x["ref"] == f"{a['number']}/1"
+    y = C.patch(V + f"/entries/{e2['id']}", json={"md": "548"}).json(); assert y["ref"] == "555" and y["md"] == "548"      # VS banky je späť
+    y = C.patch(V + f"/entries/{e2['id']}", json={"md": "378.999"}).json(); assert y["ref"] == f"{b['number']}/2" and y["bank_vs"] == "555"
+    k = next(q for q in C.get(V + f"/documents/{b['id']}").json()["entries"] if q["id"] == e2["id"])["pair"]["candidates"][0]; assert k["account"] == "379.999"
+    C.patch(V + f"/entries/{e2['id']}", json={"md": "379.999", "clears_id": k["clears_id"], "ref": k["ref"]})
+    assert C.post(V + f"/documents/{b['id']}/post", json={"force": True}).json()["status"] == "posted" and not C.get(V + "/unclear").json()["rows"]
+    assert not [i for i in C.get(V + "/reports/open-items").json()]
+    c = _load(V, [("2026-12-08", -12, "Z", "z")], 3); _post(V, c["id"])
+    J = lambda **k: C.post(V + "/entries", json={"date": "2026-12-09", "md": "548", "d": "378.999", "amount": 12, "text": "ručne", **k})
+    assert J().status_code == 400 and J(ref="nič").status_code == 400 and J(ref=f"{c['number']}/1", amount=20).status_code == 400
+    assert J(ref=f"{c['number']}/1").status_code == 200 and not C.get(V + "/unclear").json()["rows"]
+
+
+def test_unclear_rows_in_a_foreign_currency():
+    """Devízový výpis: nevyjasnený riadok nesie menu, nepreceňuje sa a pri vyjasnení vznikne kurzový rozdiel na faktúre, nie na 378.999."""
+    from app import db, fx
+    cid, V = _bank_firm("Nevyjasnená mena s. r. o."); usd = "SK4511000000002900008888"
+    for day, r in (("2026-11-09", 1.25), ("2026-11-19", 1.10), ("2026-12-31", 1.0)):
+        C.post("/api/v1/fx/rates", json={"date": day, "currency": "USD", "rate": r})
+    assert C.post(V + "/bank-accounts", json={"iban": usd, "account": "221.2", "currency": "USD"}).status_code == 200
+    p = C.post(V + "/partners", json={"name": "Dodávateľ USD"}).json()["id"]
+    d = _load(V, [("2026-11-20", -500, "Kto vie", "payment")], 1, iban=usd, ccy="USD"); _post(V, d["id"])
+    e = d["entries"][0]; assert e["md"] == "378.999" and e["amount"] == 454.55 and e["fc_amount"] == 500
+    assert not [x for x in fx.open_positions(cid, "2026-12-31") if x["account"] == "378.999"]
+    C.post(V + "/entries", json={"date": "2026-11-10", "md": "518", "d": "321", "currency": "USD", "fc_amount": 500, "partner_id": p, "ref": "77001", "text": "služby"})
+    r = C.post(V + "/unclear/clear", json={"rows": [{"id": e["id"], "account": "321", "partner_id": p, "ref": "77001"}]}).json()
+    got = sorted((x["md"], x["d"], x["amount"]) for x in r["entries"])
+    assert got == [("321", "378.999", 454.55), ("563", "321", 54.55)], got
+    assert not C.get(V + "/reports/open-items").json()
+
+
+def test_drafts_on_395_move_once_and_posted_rows_stay():
+    """Prechod zo staršej verzie: návrhy na 395 idú pri štarte na 378.999 a 379.999 s vlastným symbolom, zaúčtované riadky ostanú a ukáže ich kontrola."""
+    from app import db, unclear
+    cid, V = _bank_firm("Prechod z 395 s. r. o.")
+    a = _load(V, [("2026-12-01", -10, "A", "x", {"vs": "900100"}), ("2026-12-02", 20, "B", "x")]); b = _load(V, [("2026-12-03", -30, "C", "x")], 2)
+    for d in (a, b):
+        db.run("UPDATE entries SET md='395', ref=bank_vs, bank_vs=NULL WHERE doc_id=? AND md='378.999'", (d["id"],)); db.run("UPDATE entries SET d='395', ref=bank_vs WHERE doc_id=? AND d='379.999'", (d["id"],))
+    db.run("UPDATE entries SET status='posted' WHERE doc_id=?", (b["id"],)); db.run("UPDATE documents SET status='posted' WHERE id=?", (b["id"],)); db.commit()
+    assert unclear.migrate() == 2 and unclear.migrate() == 0
+    E = C.get(V + f"/documents/{a['id']}").json()["entries"]
+    assert [(e["md"], e["d"], e["ref"], e["bank_vs"]) for e in E] == [("378.999", "221", f"{a['number']}/1", "900100"), ("221", "379.999", f"{a['number']}/2", None)]
+    assert C.get(V + f"/documents/{b['id']}").json()["entries"][0]["md"] == "395"
+    assert {c["code"]: c["level"] for c in C.get(V + "/checks/2026-12").json()["checks"]}["zero_395"] == "warn"
+
+
+def test_bank_codes_decide_tax_fee_card_cash_and_interest():
+    """Hotovo keď 5: kód dane bez textu ide na 538, ten istý kód s textom poplatku na 568. Ostatné kódy: karta, hotovosť, úrok, poplatok, vlastný účet; VS z platby
+    kartou sa na párovanie nepoužije; banka bez kódov sa pozná podľa textu."""
+    cid, V = _bank_firm("Kódy banky s. r. o.")
+    own2 = _uiban(29990001); C.post(V + "/bank-accounts", json={"iban": own2, "account": "221.2"})
+    _bill(V, "FP", "Obchod s konštantným symbolom", "1111", 33, "2026-12-01")
+    rows = [("2026-12-01", -1000, "Dodávateľ", "faktúra", {"iban": _uiban(29990002)}), ("2026-12-01", -4, "", "", {"code": "40000605000"}),                        # 0,4 % z 1000
+            ("2026-12-01", -5, "", "Poplatok za vedenie účtu", {"code": "40000605000"}), ("2026-12-02", -3.21, "", "", {"code": "40000605000"}),          # bez textu a bez platby: over
+            ("2026-12-02", -0.4, "", "", {"code": "90000801100"}), ("2026-12-02", 0.4, "", "", {"code": "90000801101"}), ("2026-12-02", -2, "", "Poplatok za zmenu", {"code": "90000801100"}),
+            ("2026-12-03", -33, "OBCHOD S KONŠTANTNÝM SYMBOLOM", "", {"code": "30000201000", "vs": "1111"}), ("2026-12-03", -12, "KAVIAREN", "", {"code": "30000201000", "vs": "1111"}),
+            ("2026-12-04", 12, "KAVIAREN", "", {"code": "30000201000"}), ("2026-12-04", -200, "", "", {"code": "30000101001"}), ("2026-12-05", 1.5, "", "", {"code": "90000201100"}),
+            ("2026-12-05", -7, "", "", {"code": "90000201100"}), ("2026-12-06", -500, "Vlastný druhý", "prevod", {"iban": own2}), ("2026-12-06", -2.5, "", "Transakčná daň 12/2026"),
+            ("2026-12-07", -9, "SHOP", "Platba kartou 1234"), ("2026-12-07", -0.8, "", "mesačné", {"code": "40000301000"})]
+    d = _load(V, rows)
+    got = [(e["amount"], e["md"] if e["md"] != "221" else e["d"], e["md"] != "221", e["bank_kind"]) for e in d["entries"]]
+    assert got == [(1000, "378.999", True, None), (4, "538", True, "tax"), (5, "568", True, "fee"), (3.21, "568", True, "check"), (0.4, "538", True, "tax"), (0.4, "538", False, "tax"), (2, "568", True, "fee"),
+                   (33, "321", True, "pair"), (12, "378.999", True, "card"), (12, "379.999", False, "cardback"), (200, "261", True, "cash"), (1.5, "662", False, "interest"),
+                   (7, "562", True, "interest"), (500, "261", True, "own"), (2.5, "538", True, "tax"), (9, "378.999", True, "card"), (0.8, "568", True, "fee")], got
+    assert d["entries"][8]["bank_vs"] is None and d["groups"]["todo"] == 17
+    # daň z viacerých platieb spolu a najvyššia suma 40 eur
+    e = _load(V, [("2026-12-10", -1000, "A", "x"), ("2026-12-10", -500, "B", "y"), ("2026-12-10", -6, "", "", {"code": "40000605000"}), ("2026-12-11", -50000, "C", "z"), ("2026-12-11", -40, "", "", {"code": "40000605000"})], 2)["entries"]
+    assert [x["bank_kind"] for x in e] == [None, None, "tax", None, "tax"]
+
+
+def _uiban(n, bank="1100"):
+    b = f"{bank}{n:016d}"
+    return f"SK{98 - int(b + '282000') % 97:02d}{b}"
+
+
+def test_group_approval_posts_and_a_new_account_waits_for_confirmation():
+    """Hotovo keď 7: skupina na účte, ktorý firma ešte nepoužila, sa skupinovým schválením nezaúčtuje; po jednom potvrdení áno. Po poslednom riadku sa výpis
+    zaúčtuje sám, daň je jeden riadok za mesiac s rozpisom pri výpise, riadky a výpis majú stále jeden stav."""
+    from app import db
+    cid, V = _bank_firm("Skupiny výpisu s. r. o.")
+    a, b = _bill(V, "FP", "Dodávateľ párový, s. r. o.", "9001", 150), _bill(V, "FP", "Dodávateľ druhý, s. r. o.", "9002", 70)
+    rows = [("2026-11-28", -1.2, "", "", {"code": "90000801100"}), ("2026-11-30", -0.8, "", "", {"code": "90000801100"}), ("2026-12-01", -0.5, "", "", {"code": "90000801100"}),
+            ("2026-12-01", -6, "", "poplatok", {"code": "40000601000"}), ("2026-12-02", -20, "PEKAREN", "", {"code": "30000201000"}), ("2026-12-02", -30, "DROGERIA", "", {"code": "30000201000"}),
+            ("2026-12-03", -150, "Dodávateľ párový", "", {"vs": "9001"}), ("2026-12-04", -70, "Dodávateľ druhý s.r.o.", "bez symbolu"), ("2026-12-05", -99, "Nikto", "neznáme")]
+    d = _load(V, rows); G = lambda x: {g["key"]: g for g in x["groups"]["groups"]}; u = V + f"/documents/{d['id']}/rows/"
+    g = G(d); assert set(g) == {"tax|538|1", "fee|568|1", "card|378.999|1"} and g["tax|538|1"]["count"] == 3 and g["tax|538|1"]["sum"] == 2.5 and g["tax|538|1"]["new"] and not g["card|378.999|1"]["new"]
+    assert len(d["groups"]["pairs"]) == 1 and len(d["groups"]["singles"]) == 1 and len(d["groups"]["done"]) == 1 and d["groups"]["todo"] == 8       # VS a presná suma je hotová sama
+    ap = lambda ids, mode="group", **k: C.post(u + "approve", json={"ids": ids, "mode": mode, **k})
+    r = ap(g["tax|538|1"]["ids"]); assert r.status_code == 400 and "538" in r.json()["detail"] and C.get(V + f"/documents/{d['id']}").json()["groups"]["todo"] == 8
+    assert C.post(u + "confirm-account", json={"account": "999"}).status_code == 400
+    x = C.post(u + "confirm-account", json={"account": "538"}).json(); assert not G(x)["tax|538|1"]["new"] and G(x)["fee|568|1"]["new"]
+    x = ap(g["tax|538|1"]["ids"]).json(); assert x["approved"] == 3 and not x["posted"] and x["status"] == "proposed" and x["groups"]["todo"] == 5
+    assert {e["status"] for e in x["entries"]} == {"draft"}                                        # výpis a riadky majú jeden stav
+    assert {c["code"]: c["level"] for c in C.get(V + "/checks/2026-12").json()["checks"]}["doc_state"] == "ok"
+    C.post(u + "confirm-account", json={"account": "568"}); ap(g["fee|568|1"]["ids"])
+    ids = g["card|378.999|1"]["ids"]; x = ap(ids[:1]).json(); assert G(x)["card|378.999|1"]["count"] == 1        # jeden riadok sa zo skupiny vybral
+    # vybraný riadok účtovník prepíše: do skupiny už nepatrí, schváli sa sám; zmena schváleného riadka schválenie zruší
+    C.patch(V + f"/entries/{ids[1]}", json={"md": "501"}); x = C.get(V + f"/documents/{d['id']}").json(); assert ids[1] in x["groups"]["singles"]
+    ap([ids[1]], "one"); C.patch(V + f"/entries/{ids[1]}", json={"md": "548"}); assert ids[1] in C.get(V + f"/documents/{d['id']}").json()["groups"]["singles"]
+    ap([ids[1]], "one"); assert ap([ids[1]], "one", off=True).json()["groups"]["todo"] == 3
+    ap([ids[1]], "one"); x = ap(d["groups"]["pairs"], "pairs").json(); assert not x["posted"] and x["groups"]["todo"] == 1
+    x = ap(d["groups"]["singles"], "one").json(); assert x["posted"] and x["status"] == "posted" and {e["status"] for e in x["entries"]} == {"posted"}
+    tax = [(e["date"], e["amount"], e["md"]) for e in x["entries"] if e["md"] == "538"]
+    assert tax == [("2026-11-30", 2.0, "538"), ("2026-12-01", 0.5, "538")] and [t["amount"] for t in x["meta"]["tax_rows"]] == [1.2, 0.8]
+    assert not [i for i in C.get(V + "/reports/open-items").json() if i["account"] == "321"] and len(C.get(V + "/unclear").json()["rows"]) == 2
+    log = [r["action"] for r in db.q("SELECT action FROM audit WHERE company_id=? AND obj='document' AND obj_id=?", (cid, d["id"]))]
+    assert log.count("approve-rows") == 8 and "sum-rows" in log and "post" in log
+    # druhý výpis: účty sú známe, skupina sa schváli hneď; len samé jasné návrhy sa tlačidlom zaúčtujú bez otázky
+    d2 = _load(V, [("2026-12-10", -1, "", "", {"code": "90000801100"}), ("2026-12-10", -6, "", "poplatok", {"code": "40000601000"})], 2)
+    assert not any(q["new"] for q in d2["groups"]["groups"]) and C.post(V + f"/documents/{d2['id']}/post").json()["status"] == "posted"
+    d3 = _load(V, [("2026-12-11", -41, "", "", {"code": "90000801100"}), ("2026-12-11", -6000, "", "poplatok", {"code": "40000601000"}), ("2026-12-12", -6, "", "poplatok", {"code": "40000601000"}), ("2026-12-12", -6, "", "poplatok", {"code": "40000601000"})], 3)
+    assert "40,00" in G(d3)["tax|538|1"]["warn"] and (d3["groups"]["groups"][1]["warn"] == "" or "obvykle" in d3["groups"]["groups"][1]["warn"])
+
+
+def test_statement_posted_before_everything_is_approved():
+    """Zaúčtovať výpis skôr: jasné návrhy idú na navrhnuté účty, riadky bez účtu a nepotvrdené páry na 378.999 a 379.999; otázka uvedie počty a sumy. Pár, ktorý účtovník
+    nepotvrdil, sa po zaúčtovaní ponúkne ako hotový návrh vyjasnenia. Hromadné schválenie dokladov taký výpis preskočí."""
+    cid, V = _bank_firm("Výpis skôr s. r. o.")
+    a = _bill(V, "FP", "Dodávateľ párový, s. r. o.", "9101", 150); _bill(V, "FV", "Odberateľ známy, s. r. o.", "9102", 80)
+    d = _load(V, [("2026-12-04", -150, "Dodávateľ párový s.r.o.", "bez symbolu"), ("2026-12-05", -99, "Nikto", "neznáme"), ("2026-12-05", 40, "Niekto", "neznáme"), ("2026-12-06", -6, "", "poplatok", {"code": "40000601000"})])
+    res = C.post(V + "/documents-bulk/post", json={"ids": [d["id"]]}).json(); assert not res["posted"] and "nepotvrdené páry: 1" in res["skipped"][0]["reason"]
+    q = C.post(V + f"/documents/{d['id']}/post").json()["needs_confirm"]
+    assert "2 v sume 249,00 na 378.999 a 1 v sume 40,00 na 379.999. Z toho nepotvrdené páry: 1." in q and "účty: 1 v sume 6,00." in q and "ešte nepoužila: 568." in q
+    x = C.post(V + f"/documents/{d['id']}/post", json={"force": True}).json()
+    assert x["status"] == "posted" and [(e["md"], e["d"]) for e in x["entries"]] == [("378.999", "221"), ("378.999", "221"), ("221", "379.999"), ("568", "221")]
+    U = C.get(V + "/unclear").json()["rows"]; assert [bool(r["proposal"]) for r in U] == [True, False, False]
+    p = C.get(V + f"/documents/{U[0]['proposal']['doc_id']}").json(); assert p["entries"][0]["md"] == "321" and p["entries"][0]["ref"] == a["vs"]
+    # bez nepotvrdených párov a s použitými účtami ide výpis hromadne, nevyjasnené riadky ostanú počítané
+    e = _load(V, [("2026-12-07", -1, "", "poplatok", {"code": "40000601000"}), ("2026-12-08", -5, "Nikto", "neznáme")], 2)
+    assert C.post(V + "/documents-bulk/post", json={"ids": [e["id"]]}).json()["posted"] == [e["number"]] and len(C.get(V + "/unclear").json()["rows"]) == 4
+
+
+def test_payment_of_the_transaction_tax_is_proposed_on_345():
+    """Hotovo keď 6: daň vypočítaná mimo programu sa zaúčtuje interným dokladom 538 / 345 a platba na účet s predčíslím 501403 sa na výpise navrhne na 345."""
+    from app import taxacct
+    pre = taxacct.prefixes("2026-12-31")["dft"][0]; assert int(pre) == 501403
+    ib = taxacct.iban(pre, "8000000007")
+    for payer in (0, 1):
+        cid, V = _bank_firm(f"Daň mimo {payer} s. r. o.", vat_payer=payer)
+        C.post(V + "/entries", json={"date": "2026-11-30", "md": "538", "d": "345", "amount": 12.34, "text": "Daň z finančných transakcií 11/2026"})
+        d = _load(V, [("2026-12-28", -12.34, "Finančné riaditeľstvo SR", "daň z finančných transakcií", {"iban": ib, "vs": "1100112026"}), ("2026-12-28", -50, "Finančné riaditeľstvo SR", "", {"iban": taxacct.iban(taxacct.prefixes()["dmv"][0], "8000000007")})])
+        assert [(e["md"], e["d"], e["bank_kind"]) for e in d["entries"]] == [("345", "221", "office")] * 2
+        assert [(g["account"], g["count"], g["new"]) for g in d["groups"]["groups"]] == [("345", 2, False)]
+
+
+def test_providers_have_the_same_account_in_every_company():
+    """Hotovo keď 8 a 4: prvá výplata SumUp založí 315.104 v dvoch rôznych firmách, nikdy iné číslo; účet je nový, skupina čaká na potvrdenie. Zostatok 315.1xx nie je
+    klientovi dlžník, v saldokonte je jeden riadok za poskytovateľa a kontrola pri ňom nepýta partnera a VS."""
+    from app import providers
+    nums = [q["account"] for q in providers.ALL]; assert len(set(nums)) == len(nums) == 29 and all(n.startswith("315.1") for n in nums)
+    want = {"SumUp Payments Ltd": "315.104", "GOPAY s.r.o.": "315.102", "Stripe Technology Europe": "315.103", "Global Payments Europe": "315.105", "Packeta Slovakia": "315.131", "Booking.com B.V.": "315.153", "Wolt Slovensko": "315.151",
+            "WORLDLINE": "315.199", "Slovenská pošta, a.s.": "315.135", "Edenred Slovakia": "315.171", "TatraPay": "315.101"}
+    for n in (1, 2):
+        cid, V = _bank_firm(f"Terminál {n} s. r. o.")
+        assert not [a for a in C.get(V + "/lookups").json()["accounts"] if a["number"].startswith("315.")]
+        d = _load(V, [("2026-12-03", 96.5, "SumUp Payments Ltd", f"SUMUP PID {n}234567 PAYOUT 021226", {"vs": "20261202"})])
+        e, g = d["entries"][0], d["groups"]["groups"][0]
+        assert (e["md"], e["d"], e["bank_kind"]) == ("221", "315.104", "gateway") and f"{n}234567" in e["bank_why"] and g["new"] and g["account"] == "315.104" and g["title"].startswith("SumUp") and not g["warn"]
+        assert C.post(V + f"/documents/{d['id']}/rows/approve", json={"ids": g["ids"], "mode": "group"}).status_code == 400
+        C.post(V + f"/documents/{d['id']}/rows/confirm-account", json={"account": "315.104"})
+        assert C.post(V + f"/documents/{d['id']}/rows/approve", json={"ids": g["ids"], "mode": "group"}).json()["posted"]
+        d = _load(V, [("2026-12-04", 50, who, "") for who in want], 2); assert [x["d"] for x in d["entries"]] == list(want.values())
+        assert not next(g for g in d["groups"]["groups"] if g["account"] == "315.104")["new"]        # druhá výplata: účet je známy
+        C.delete(V + f"/documents/{d['id']}")
+    # nákupy cez tie isté mená nie sú výplaty
+    d = _load(V, [("2026-12-05", -30, "BOLT.EU", "", {"code": "30000201000"}), ("2026-12-05", -99, "Booking.com B.V.", "rezervácia"), ("2026-12-05", 12, "SUMUP *KAVIAREN", "", {"code": "30000201000"})], 3)
+    assert [(x["md"], x["d"]) for x in d["entries"]] == [("378.999", "221"), ("378.999", "221"), ("221", "379.999")]
+    # zostatok pri bráne: tržby kartou 100 na MD, výplata 96,50 a poplatok 3,50
+    C.post(V + "/entries", json={"date": "2026-12-02", "md": "315.104", "d": "211", "amount": 200, "text": "tržby kartou"})
+    items = [i for i in C.get(V + "/reports/open-items").json() if i["account"] == "315.104"]
+    assert len(items) == 1 and items[0]["gateway"] and items[0]["balance"] == 103.5 and items[0]["partner"] == "SumUp"
+    assert not C.get(V + "/client/payments").json()["receivables"] and C.get(V + "/client/summary").status_code == 200
+    ck = {c["code"]: c["level"] for c in C.get(V + "/checks/2026-12").json()["checks"]}; assert ck["open_items"] == "ok"
+    # platba zákazníka cez bránu: 315.x / 311 potrebuje partnera a VS na strane 311
+    fv = _bill(V, "FV", "Zákazník brány", "3301", 40); C.post(V + "/entries", json={"date": "2026-12-06", "md": "315.104", "d": "311", "amount": 40, "partner_id": fv["partner_id"], "ref": fv["vs"], "text": "platba cez bránu"})
+    assert not [i for i in C.get(V + "/reports/open-items").json() if i["account"] == "311"]
+
+
+def test_account_number_of_a_provider_used_for_something_else_waits_for_the_accountant():
+    """Firma mala 315.104 založený na niečo iné: program ho nepovažuje za účet poskytovateľa, kým ho účtovník na výpise nepotvrdí."""
+    from app import db
+    cid, V = _bank_firm("Iný význam s. r. o.")
+    db.run("INSERT INTO accounts(company_id, number, name) VALUES (?,?,?)", (cid, "315.104", "Kaucie")); db.commit()
+    p = C.post(V + "/partners", json={"name": "Dlžník kaucie"}).json()["id"]
+    C.post(V + "/entries", json={"date": "2026-12-01", "md": "315.104", "d": "211", "amount": 10, "partner_id": p, "ref": "5"})
+    i = [x for x in C.get(V + "/reports/open-items").json() if x["account"] == "315.104"]; assert i[0]["partner"] == "Dlžník kaucie" and not i[0].get("gateway")
+    d = _load(V, [("2026-12-03", 20, "SumUp", "payout")]); assert d["groups"]["groups"][0]["new"] and "Kaucie" in d["groups"]["groups"][0]["account_name"]
+
+
+def test_gross_and_fee_in_the_payment_text_are_split():
+    """P3: hrubá suma a poplatok v texte (SKPAY): 221 / 315.106 vyplatená suma a 568 / 315.106 poplatok; keď nesedia, program sa pýta. Poplatky sú v denníku jeden riadok za mesiac."""
+    cid, V = _bank_firm("Rozpis v texte s. r. o.")
+    d = _load(V, [("2026-12-03", 98.8, "SKPAY", "HS:100.00 P:1.20 T:991 ID:5 BID:7"), ("2026-12-04", 1185.4, "SKPAY", "HS 1 200,00 P 14,60 T 991"), ("2026-12-05", 50, "SKPAY", "HS:60.00 P:1.00")])
+    got = [(e["md"], e["d"], e["amount"], e["bank_kind"]) for e in d["entries"]]
+    assert got == [("221", "315.106", 98.8, "gateway"), ("568", "315.106", 1.2, "gwfee"), ("221", "315.106", 1185.4, "gateway"), ("568", "315.106", 14.6, "gwfee"), ("221", "315.106", 50, "check")]
+    g = {x["key"]: x for x in d["groups"]["groups"]}; assert g["gwfee|568|1"]["sum"] == 15.8 and g["gateway|315.106|0"]["sum"] == 1284.2 and len(d["groups"]["singles"]) == 1 and "over" in d["entries"][4]["bank_why"]
+    x = C.post(V + f"/documents/{d['id']}/post", json={"force": True}).json()                       # nepotvrdený riadok s nesúladom ide na 379.999
+    assert sorted((e["md"], e["d"], e["amount"]) for e in x["entries"]) == [("221", "315.106", 98.8), ("221", "315.106", 1185.4), ("221", "379.999", 50), ("568", "315.106", 15.8)]
+    assert [r["amount"] for r in x["meta"]["fee_rows"]] == [1.2, 14.6]
+    assert next(i for i in C.get(V + "/reports/open-items").json() if i.get("gateway"))["balance"] == -1300
+
+
+def test_paypal_is_a_gateway_or_an_own_account_and_the_program_asks_once():
+    """PayPal: 315.110, kým firma z neho neplatí; keď z účtu odíde platba cez PayPal, program sa raz opýta. Pri vlastnom účte 221.x idú prevody cez 261 a otvorené návrhy sa prepíšu."""
+    cid, V = _bank_firm("PayPal s. r. o."); C.post(V + "/bank-accounts", json={"iban": _uiban(29990001), "account": "221.1"})
+    a = _load(V, [("2026-12-01", 300, "PayPal Europe S.a.r.l.", "withdrawal")]); assert a["entries"][0]["d"] == "315.110" and a["groups"]["paypal"] is None
+    b = _load(V, [("2026-12-02", -45, "PayPal Europe S.a.r.l.", "PP.1234 SPOTIFY")], 2); assert b["entries"][0]["md"] == "378.999" and b["groups"]["paypal"] == "221.2"
+    P = lambda **k: C.put(V + "/paypal", json=k)
+    assert P(mode="x").status_code == 400 and P(mode="account", account="221.1").status_code == 400 and P(mode="account", account="315").status_code == 400
+    r = P(mode="account").json(); assert r == {"paypal": "221.2", "rows": 1}
+    assert C.get(V + f"/documents/{a['id']}").json()["entries"][0]["d"] == "261" and C.get(V + f"/documents/{b['id']}").json()["groups"]["paypal"] is None
+    c = _load(V, [("2026-12-03", 100, "PayPal", "vyber"), ("2026-12-04", -60, "PayPal", "dobitie")], 3)
+    assert [(e["md"], e["d"], e["bank_kind"]) for e in c["entries"]] == [("221", "261", "own"), ("261", "221", "own")]
+    assert C.post(V + "/bank-accounts", json={"iban": _uiban(29990009), "account": "221.2"}).status_code == 400
+    assert P(mode="gateway").json()["paypal"] == "315" and C.get(V + f"/documents/{a['id']}").json()["entries"][0]["d"] == "315.110"
+    assert C.get(V + "/providers").json()["paypal"] == "315" and next(q for q in C.get(V + "/providers").json()["rows"] if q["key"] == "paypal")["used"]
+
+
+def test_ekasa_card_takings_go_to_the_account_of_the_terminal():
+    """Platby kartou z eKasa: jediný terminál firmy, inak 315.199; účtovník môže vybrať iný z tabuľky. Tým sa výplata z výpisu uzavrie."""
+    cid, V = _bank_firm("Kasa terminál s. r. o.", vat_payer=1, ic_dph="SK2099999999", dic="2099999999")
+    d = C.post(V + "/inbox?filename=report.xlsx", content=_ekasa_xlsx()).json(); assert d["terminal"]["account"] == "315.199"
+    card = lambda **k: [(e["md"], e["d"], e["amount"]) for e in C.post(V + f"/documents/{d['id']}/ekasa-card", json={"": 100, **k}).json()["entries"] if e["md"].startswith("315")]
+    assert card() == [("315.199", "211", 100)] and card(_account="315.104") == [("315.104", "211", 100)] and C.post(V + f"/documents/{d['id']}/ekasa-card", json={"": 100, "_account": "315"}).status_code == 400
+    C.post(V + f"/documents/{d['id']}/post", json={"force": True}); _load(V, [("2026-12-30", 98, "SumUp", "payout")])
+    assert C.get(V + "/providers").json()["terminal"] == "315.104"
+
+
+def test_money_at_a_gateway_in_a_foreign_currency_is_revalued_as_one_balance():
+    from app import fx
+    cid, V = _bank_firm("Brána mena s. r. o.")
+    for day, r in (("2026-12-01", 1.25), ("2026-12-31", 1.0)):
+        C.post("/api/v1/fx/rates", json={"date": day, "currency": "USD", "rate": r})
+    for ref in ("A1", "A2"):
+        C.post(V + "/entries", json={"date": "2026-12-02", "md": "315.103", "d": "602", "currency": "USD", "fc_amount": 100, "ref": ref, "text": "Stripe"})
+    pos = [q for q in fx.open_positions(cid, "2026-12-31") if q["account"] == "315.103"]
+    assert len(pos) == 1 and (pos[0]["open_fc"], pos[0]["open_eur"], pos[0]["diff"]) == (200, 160, 40)
+    assert C.post(V + "/fx/revalue", json={"date": "2026-12-31"}).status_code == 200
+    assert next(i for i in C.get(V + "/reports/open-items").json() if i["account"] == "315.103")["balance"] == 200
+
+
+def test_invoice_of_another_company_or_person_is_not_ours():
+    """keď čítanie rozhodlo, že firma nie je ani dodávateľ, ani odberateľ, doklad to o sebe povie (tlačidlo Zaevidovať ako vystavenú sa neponúkne)."""
+    from app import reader
+    me = {"name": "Naša s. r. o.", "ico": "99000001", "dic": "2099000001", "ic_dph": None}
+    us, a, b = {"name": "Naša s. r. o.", "ico": "99000001"}, {"name": "Iná a. s.", "ico": "99000002"}, {"name": "Ing. Vymyslená Osoba", "person": True}
+    assert reader.not_ours(me, {"supplier": a, "customer": b}) and reader.not_ours(me, {"supplier": a, "customer": {"ico": "99000003"}})
+    assert not reader.not_ours(me, {"supplier": us, "customer": a}) and not reader.not_ours(me, {"supplier": a, "customer": us})
+    assert not reader.not_ours(me, {"supplier": a, "customer": {}}) and not reader.not_ours(me, {"supplier": {}, "customer": {}})       # nevie sa: ponuka ostáva
+    assert not reader.not_ours(me, {"supplier": a, "customer": b, "party": {"role": "unknown"}})

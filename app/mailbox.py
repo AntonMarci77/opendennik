@@ -10,6 +10,10 @@ od iného odosielateľa pre známu firmu sa ZADRŽÍ: účtovník ju uvidí a bu
 pribudne do zoznamu), prevezme len túto správu, alebo ju zahodí. Zadržanú správu nečíta program ani model. Správa bez známej
 firmy od neznámeho odosielateľa sa ignoruje (doménový kôš chytá aj omyly a spam).
 
+Adresa odosielateľa v správe (From) sa dá napísať akákoľvek. Verí sa jej, len keď správu podpísala (DKIM) doména tejto adresy a podpis sedí
+s verejným kľúčom v DNS (signed). Správa od známej adresy bez platného podpisu sa zadrží s dôvodom unsigned a účtovník ju prevezme alebo zahodí.
+DENNIK_INBOX_DKIM=off overovanie vypne (núdzový východ a skúšky).
+
 Prílohy prevzatej správy idú tou istou cestou ako súbor nahratý do schránky dokladov (main._inbox): PDF a fotky do schránky
 na čítanie, Peppol XML s návrhom, camt.053 ako neschválený bankový výpis (účet výpisu musí byť účtom firmy). PDF chránené heslom
 sa otvorí heslom k výpisom uloženým pri bankovom účte firmy. Odosielateľovi program nič neodpovedá.
@@ -105,6 +109,45 @@ def code_of(addresses: list[str], domains: list[str]) -> str | None:
     return None
 
 
+def _dns(name, timeout=5):
+    """Záznam TXT s verejným kľúčom domény (oddelene, aby ho skúšky vedeli nahradiť)."""
+    import dkim.dnsplug
+    return dkim.dnsplug.get_txt(name, timeout=timeout)
+
+
+def _same_domain(sender: str, signer: str) -> bool:
+    """Podpis patrí odosielateľovi: tá istá doména, alebo jedna je poddoménou druhej (firma.sk a mail.firma.sk). Podpis poskytovateľa pošty nestačí."""
+    return "." in signer and (sender == signer or sender.endswith("." + signer) or signer.endswith("." + sender))
+
+
+def signed(raw: bytes) -> bool:
+    """Je adresa v From pravá? Platný podpis DKIM domény odosielateľa nad celým telom správy. Pýta sa DNS, preto sa volá mimo zámku zápisov.
+    Čokoľvek nejasné (chýba podpis, knižnica alebo odpoveď DNS, dve hlavičky From, podpis len časti tela) = nie: správa sa zadrží, nestratí sa."""
+    if _env("DENNIK_INBOX_DKIM").lower() == "off":
+        return True
+    try:
+        import dkim
+        from dkim.util import parse_tag_value
+        msg = email.message_from_bytes(raw, policy=email.policy.compat32)
+        if len(msg.get_all("From") or []) != 1:
+            return False
+        dom = _addr(email.message_from_bytes(raw, policy=email.policy.default).get("From")).partition("@")[2]
+        if not dom:
+            return False
+        for i, h in enumerate((msg.get_all("DKIM-Signature") or [])[:5]):
+            try:
+                tags = parse_tag_value(str(h).encode("ascii", "ignore"))
+                if b"l" in tags or not _same_domain(dom, tags.get(b"d", b"").decode("ascii", "ignore").strip().lower()):      # l= podpisuje len začiatok tela, zvyšok by sa dal pripísať
+                    continue
+                if dkim.DKIM(raw, minkey=1024, timeout=5).verify(idx=i, dnsfunc=_dns):
+                    return True
+            except Exception:      # noqa: BLE001 - neplatný podpis alebo DNS bez odpovede: skúsi sa ďalší
+                continue
+    except Exception as e:      # noqa: BLE001
+        print(f"Podpis správy sa nedá overiť: {type(e).__name__}: {e}")
+    return False
+
+
 def _files(msg, depth: int = 0) -> list[dict]:
     out = []
     for part in msg.walk():
@@ -168,7 +211,9 @@ def sender_ok(company_id: int, address: str) -> bool:
 
 def route(m: dict) -> tuple[str, int | None, str | None]:
     """(stav, firma, dôvod): taken = prevziať, held = zadržať (známa firma, neznámy odosielateľ), unassigned = nezaradená
-    (odosielateľ je používateľ a firma nie je jasná, alebo IČO z adresy majú dve firmy), ignored = nič (ani firma, ani odosielateľ)."""
+    (odosielateľ je používateľ a firma nie je jasná, alebo IČO z adresy majú dve firmy), ignored = nič (ani firma, ani odosielateľ).
+    m["signed"] = adresa odosielateľa je overená podpisom; bez toho sa aj známa adresa len zadrží."""
+    real = m.get("signed", False)
     code = code_of(m["recipients"], config()["domains"])
     user = db.one("SELECT * FROM users WHERE active=1 AND lower(email)=?", (m["sender"],)) if m["sender"] else None
     if code:
@@ -177,14 +222,14 @@ def route(m: dict) -> tuple[str, int | None, str | None]:
         firms = [f for f in firms if f]
         if len(firms) == 1:
             cid = firms[0]["id"]
-            return ("taken", cid, None) if sender_ok(cid, m["sender"]) else ("held", cid, "sender")
+            return ("held", cid, "sender") if not sender_ok(cid, m["sender"]) else ("taken", cid, None) if real else ("held", cid, "unsigned")
         if firms:                   # to isté IČO majú dve firmy: rozhodne človek (správca vidí všetky nezaradené), nech je odosielateľ ktokoľvek
             return "unassigned", None, "ico_twice"
         return ("unassigned", None, "unknown_code") if user else ("ignored", None, "unknown_code")
     if not user:
         return "ignored", None, "no_code"
     mine = [] if user["admin"] else [c["id"] for c in auth.companies_of(user) if c["role"] != "readonly"]
-    return ("taken", mine[0], None) if len(mine) == 1 else ("unassigned", None, "no_code")
+    return ("unassigned", None, "no_code") if len(mine) != 1 else ("taken", mine[0], None) if real else ("held", mine[0], "unsigned")
 
 
 # ------------------------------------------------------------------ prílohy do dokladov
@@ -259,10 +304,10 @@ def _drop(mid: int) -> None:
         pass
 
 
-def take(raw: bytes, put) -> dict:
+def take(raw: bytes, put, real: bool | None = None) -> dict:
     """Jedna správa: zapíše ju do mail_in, prílohy prevzatej správy odovzdá do dokladov. Vráti riadok (stav rozhoduje o priečinku v schránke).
-    Tú istú správu (Message-ID) druhýkrát nespracuje. Volá sa v zámku zápisov."""
-    m = parse(raw)
+    Tú istú správu (Message-ID) druhýkrát nespracuje. Volá sa v zámku zápisov; real = výsledok signed(), zistený pred zámkom."""
+    m = {**parse(raw), "signed": signed(raw) if real is None else real}
     old = db.one("SELECT * FROM mail_in WHERE message_id=?", (m["message_id"],))
     if old:
         return {**old, "again": True}
@@ -404,8 +449,9 @@ def fetch(put, limit: int = 200) -> dict:
                 out["left"] += 1
                 continue
             try:
+                real = signed(raw)              # DNS mimo zámku zápisov
                 with db.writing():
-                    row = take(raw, put)
+                    row = take(raw, put, real)
             except Exception as e:      # noqa: BLE001 - jedna správa nesmie zastaviť ostatné; ostáva v schránke na ďalší beh
                 out["problems"].append(f"správa {uid.decode()}: {str(getattr(e, 'detail', None) or e)[:300]}")
                 out["left"] += 1

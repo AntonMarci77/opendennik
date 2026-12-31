@@ -1,5 +1,25 @@
 # Zmeny / Changelog
 
+## 0.3.0
+
+Bezpečnostné vydanie: kto má program na serveri alebo prijíma doklady e-mailom, nech ho aktualizuje. / Security release: update if you run the program on a server or receive documents by e-mail.
+
+- Server: neprihlásená požiadavka sa odmietne skôr, než program prečíta jej obsah; prihlasovacie cesty majú strop 64 kB. Nový vzor `deploy/Caddyfile` s limitmi veľkosti a času.
+- Doklady e-mailom: adresa odosielateľa sa uzná, len keď správu podpísala jeho doména (DKIM). Ostatné správy od známych adries čakajú na účtovníka.
+- Účet dodávateľa z dokladu je overený, až keď je v zozname účtov platiteľov DPH, firma naň už platila alebo ho potvrdí účtovník. Pri novom účte program upozorní a platobný príkaz vytvorí až po potvrdení.
+- Súbory, ktoré sa po rozbalení nafúknu (tabuľky, dokumenty, archívy, obrázky, XML), sa odmietnu pred spracovaním.
+- Bankový výpis: riadok, ktorý program nevie zaúčtovať, ide na 378.999 (peniaze odišli) alebo 379.999 (peniaze prišli) namiesto 395 a vyjasní sa interným dokladom; výpis sa dá zaúčtovať hneď a súvaha sedí.
+- Schvaľovanie výpisu po skupinách podľa kódov banky; nový účet sa raz potvrdí. Daň z transakcií a poplatky brán ako jeden riadok za mesiac.
+- Tabuľka platobných brán, terminálov, kuriérov a trhovísk s rovnakými účtami 315.1xx v každej firme; PayPal ako brána alebo vlastný účet.
+- Zatiaľ nevyskúšané: podpisy DKIM sú overené len pri niekoľkých poskytovateľoch pošty. Zadržanú správu prevezmeš jedným klikom.
+- Opravy: po nahratí viacerých súborov ostane zoznam, číslo dokladu v Saldokonte je odkaz, faktúra cudzej firmy neponúka Zaevidovať ako vystavenú.
+- Server: an unauthenticated request is refused before its body is read, sign-in paths accept 64 kB at most; new template `deploy/Caddyfile` with size and time limits.
+- Documents by e-mail: the sender's address is trusted only when the message is signed by its domain (DKIM); other messages from known addresses wait for the accountant.
+- A supplier's bank account taken from a document is not verified until it is in the list of accounts of VAT payers, the company has already paid to it, or the accountant confirms it. A payment order to a new account needs a confirmation.
+- Files that grow after unpacking (spreadsheets, documents, archives, images, XML) are refused before they are processed.
+- Not tried yet: DKIM signatures were checked with a few mail providers only; a held message is released with one click.
+- Bank statements: unclear rows go to 378.999 or 379.999 instead of 395 and are cleared later by an internal document; approval by group; one table of payment providers with the same accounts 315.1xx in every company.
+
 ## 0.2.0
 
 - Doklad cez celé okno: vľavo doklad, vpravo účtovanie; riadky návrhu sa dajú pridať, zmazať a vrátiť priamo pri doklade.

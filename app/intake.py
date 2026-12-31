@@ -136,7 +136,7 @@ def _partner_from_register(cid: int, sup: dict, reg: dict, flags: list[str], who
         note.append(f"na doklade je názov {sup['name']}")
     if reg.get("terminated"):
         note.append(f"subjekt je podľa registra zaniknutý ({reg['terminated']})")
-    row["company_id"] = cid
+    row.update(company_id=cid, iban_new=1 if row.get("iban") else 0)          # účet je z dokladu, registre ho nemajú
     pid = db.insert("partners", row)
     db.audit("ai", cid, "create", "partner", pid, {"from": "register", "sources": reg.get("sources"), "ico": reg.get("ico")})
     flags.append(f"nový partner {reg['name']} je založený podľa registrov ({', '.join(reg.get('sources') or [])})" + ("; " + "; ".join(note) if note else ""))
@@ -159,7 +159,7 @@ def _partner_from_vies(cid: int, sup: dict, v: dict, flags: list[str], who: str 
     addr = registers.address_parts(v.get("address_lines") or [], vat[:2])
     if addr:
         row.update({k: None for k in ("street", "zip", "city")}); row.update(addr)
-    row.update(name=name, ic_dph=vat, country=country, vies_valid=1, vies_checked=v.get("checked"), vies_name=v.get("name"), company_id=cid)
+    row.update(name=name, ic_dph=vat, country=country, vies_valid=1, vies_checked=v.get("checked"), vies_name=v.get("name"), company_id=cid, iban_new=1 if row.get("iban") else 0)
     pid = db.insert("partners", {k: x for k, x in row.items() if x is not None})
     fold = lambda x: re.sub(r"[^a-z0-9]", "", "".join(ch for ch in unicodedata.normalize("NFD", str(x).lower()) if not unicodedata.combining(ch)))
     note = []

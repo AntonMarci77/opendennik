@@ -25,7 +25,7 @@ def band(days: int | None) -> str:
 
 def ageing(cid: int, date_to: str, side: str = "R") -> dict:
     """Otvorené položky k dňu po partneroch a pásmach omeškania. Položka bez splatnosti sa počíta do pásma v lehote."""
-    rows = [x for x in ledger.open_items(cid, date_to) if x["side"] == side]
+    rows = [x for x in ledger.open_items(cid, date_to) if x["side"] == side and not x.get("unclear")]       # nevyjasnená platba nie je dlžník ani veriteľ
     sign = 1 if side == "R" else -1
     per: dict = {}
     for x in rows:
